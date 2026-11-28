@@ -1,3 +1,50 @@
+/* ---------------------- tela: primeiro uso ---------------------- */
+function onboardingView() {
+  const tech = DB.settings.tech;
+  const content = `
+    <div class="vault-hero" style="padding:18px 8px 4px">
+      <div class="brandmark" style="width:56px;height:56px;border-radius:18px;font-size:18px">TG</div>
+      <h2>Bem-vindo ao TechGestor</h2>
+      <p>Preencha seus dados uma vez. Eles aparecem nos comprovantes enviados aos seus clientes.</p>
+    </div>
+    <form class="form" data-form="onboarding">
+      ${field('Seu nome ou empresa', 'name', tech.name, 'required placeholder="Ex.: Carlos Menezes — Assistência Técnica"')}
+      <div class="formgrid">
+        ${field('CNPJ / CPF', 'doc', tech.doc, 'placeholder="00.000.000/0000-00"')}
+        ${field('Telefone', 'phone', tech.phone, 'inputmode="tel" placeholder="(11) 90000-0000"')}
+      </div>
+      ${field('E-mail para os comprovantes', 'email', tech.email, 'type="email" required placeholder="voce@email.com"')}
+      ${field('Valor da hora padrão (R$)', 'rate', tech.rate ? tech.rate : '', 'type="number" step="0.01" min="0" inputmode="decimal" placeholder="120,00"')}
+      <p class="hint">Usado como sugestão ao cadastrar um cliente; cada cliente pode ter seu próprio valor/hora.</p>
+
+      <div class="card" style="padding:13px">
+        <strong style="font-size:13.5px">PIN do cofre de senhas</strong>
+        <p class="hint" style="margin:3px 0 9px">Quatro dígitos para proteger as senhas dos seus clientes.</p>
+        <div class="formgrid">
+          ${field('PIN', 'pin', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
+          ${field('Repetir PIN', 'pin2', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button class="btn btn-primary btn-lg" type="submit">${ico('check')} Começar a usar</button>
+      </div>
+      <p class="hint center">Tudo fica salvo apenas neste aparelho. Nada é enviado para servidores.</p>
+    </form>`;
+  return shell({ title: 'Primeiros passos', subtitle: 'Configuração inicial', noNav: true }, content);
+}
+
+function payConfigured() {
+  const pay = DB.settings.pay || {};
+  return !!(pay.pix || pay.bank);
+}
+function reminderDue() {
+  if (!DB.settings.autoSend) return false;
+  const today = new Date();
+  if (today.getDate() < Number(DB.settings.sendDay || 5)) return false;
+  return pendingClients(prevMonth(curMonth())).length > 0;
+}
+
 /* ---------------------- tela: início ---------------------- */
 function clientRow(c) {
   const h = hoursOf(c.id, S.month);
@@ -23,6 +70,26 @@ function dashboardView() {
   const parts = sum(active, x => x.parts);
   const total = sum(active, x => x.total);
   const low = DB.items.filter(i => i.qty <= i.minQty);
+  const first = DB.clients.length === 0;
+
+  const setupAlert = !payConfigured() ? `<button class="alert info" data-act="config" style="border:0;text-align:left;width:100%;cursor:pointer">
+      ${ico('wallet')}
+      <div><strong>Configure como você recebe</strong><span>Adicione sua chave PIX ou dados bancários para aparecerem no comprovante.</span></div>
+    </button>` : '';
+
+  const reminder = reminderDue() ? `<button class="alert ok" data-act="tab" data-tab="faturas" style="border:0;text-align:left;width:100%;cursor:pointer">
+      ${ico('mail')}
+      <div><strong>Hora de faturar ${monthLabel(prevMonth(curMonth()))}</strong><span>${pendingClients(prevMonth(curMonth())).length} cliente(s) com serviços no mês passado. Revise e envie.</span></div>
+    </button>` : '';
+
+  const firstCard = first ? `<div class="card">
+      <div class="section-title"><h2>Comece por aqui</h2></div>
+      <p class="hint" style="margin-top:6px">Cadastre seu primeiro cliente, crie o cronômetro de horas e o TechGestor monta o comprovante do mês.</p>
+      <div class="stack" style="margin-top:10px">
+        <button class="btn btn-primary btn-lg" data-act="new-client">${ico('plus')} Cadastrar cliente</button>
+        <button class="btn btn-ghost" data-act="config">${ico('settings')} Revisar meus dados</button>
+      </div>
+    </div>` : '';
 
   const content = `
     ${monthBar()}
@@ -34,6 +101,8 @@ function dashboardView() {
         <span>${hnum(hours)} h · ${active.length} cliente${active.length === 1 ? '' : 's'}</span>
       </div>
     </section>
+    ${reminder}
+    ${setupAlert}
     <div class="statgrid">
       <div class="card stat">
         <span class="stat-kicker">${ico('clock')} Horas</span>
@@ -43,24 +112,25 @@ function dashboardView() {
       <div class="card stat">
         <span class="stat-kicker">${ico('parts')} Peças</span>
         <strong>${money(parts)}</strong>
-        <small>somadas às faturas</small>
+        <small>somadas aos comprovantes</small>
       </div>
     </div>
     ${low.length ? `<button class="alert warn" data-act="tab" data-tab="estoque" style="border:0;text-align:left;width:100%;cursor:pointer">
         ${ico('alert')}
         <div><strong>${low.length} item${low.length === 1 ? '' : 's'} abaixo do mínimo</strong><span>${esc(low.slice(0, 2).map(i => i.name).join(', '))}${low.length > 2 ? '…' : ''}</span></div>
       </button>` : ''}
+    ${firstCard}
     <div class="section-title"><h2>Clientes do mês</h2><button class="linkbtn" data-act="tab" data-tab="clientes">Ver todos</button></div>
     <div class="list">
-      ${active.length ? active.map(x => clientRow(x.c)).join('') : emptyBox('Sem horas neste mês', 'Registre horas para ver o total a receber por cliente.')}
+      ${active.length ? active.map(x => clientRow(x.c)).join('') : emptyBox(first ? 'Nenhum cliente ainda' : 'Sem horas neste mês', first ? 'Cadastre um cliente para começar a lançar horas.' : 'Registre horas para ver o total a receber por cliente.')}
     </div>
-    <div class="section-title"><h2>Atalhos</h2></div>
+    ${first ? '' : `<div class="section-title"><h2>Atalhos</h2></div>
     <div class="quick">
       <button class="btn btn-primary" data-act="tab" data-tab="clientes">${ico('plus')} Lançar horas</button>
-      <button class="btn btn-soft" data-act="tab" data-tab="faturas">${ico('receipt')} Faturas</button>
-    </div>`;
+      <button class="btn btn-soft" data-act="tab" data-tab="faturas">${ico('receipt')} Comprovantes</button>
+    </div>`}`;
 
-  return shell({ title: 'TechGestor', subtitle: 'Serviços, horas e faturamento', actions: themeBtn() + confBtn() }, content);
+  return shell({ title: 'TechGestor', subtitle: DB.settings.tech.name || 'Serviços, horas e faturamento', actions: themeBtn() + confBtn() }, content);
 }
 
 /* ---------------------- tela: clientes ---------------------- */
@@ -78,7 +148,7 @@ function clientsView() {
     </div>
     <div class="list" id="listHost">${S.listRender()}</div>
     <button class="fab" data-act="new-client" aria-label="Novo cliente">${ico('plus')}</button>`;
-  return shell({ title: 'Clientes', subtitle: `${DB.clients.length} cadastrados`, actions: themeBtn() + confBtn() }, content);
+  return shell({ title: 'Clientes', subtitle: `${DB.clients.length} cadastrado${DB.clients.length === 1 ? '' : 's'}`, actions: themeBtn() + confBtn() }, content);
 }
 
 function clientView(id) {
@@ -110,9 +180,10 @@ function clientView(id) {
       <h2>${esc(c.name)}</h2>
       <span class="badge">${esc(c.doc || 'Sem documento')}</span>
       <div class="contact">
-        <a class="contact-row" href="mailto:${esc(c.email)}">${ico('mail')}<span>${esc(c.email || '—')}</span></a>
-        <a class="contact-row" href="tel:${esc((c.phone || '').replace(/\D/g, ''))}">${ico('phone')}<span>${esc(c.phone || '—')}</span></a>
-        <div class="contact-row">${ico('home')}<span>${esc(c.address || '—')}</span></div>
+        ${c.email ? `<a class="contact-row" href="mailto:${esc(c.email)}">${ico('mail')}<span>${esc(c.email)}</span></a>` : ''}
+        ${c.phone ? `<a class="contact-row" href="tel:${esc((c.phone || '').replace(/\D/g, ''))}">${ico('phone')}<span>${esc(c.phone)}</span></a>` : ''}
+        ${c.address ? `<div class="contact-row">${ico('home')}<span>${esc(c.address)}</span></div>` : ''}
+        ${!c.email && !c.phone && !c.address ? `<div class="contact-row">${ico('edit')}<span>Sem contato cadastrado — use Editar</span></div>` : ''}
       </div>
     </div>
 
@@ -161,13 +232,13 @@ function clientView(id) {
           return `<div class="entry">
             <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('box')}</div>
             <div class="entry-main"><strong>${esc(it ? it.name : 'Item removido')}</strong><span>${fmtDate(m.date)} · ${m.qty} un</span></div>
-            <div class="entry-end"><strong>${money(it ? it.salePrice * m.qty : 0)}</strong><span>na fatura</span></div>
+            <div class="entry-end"><strong>${money(it ? it.salePrice * m.qty : 0)}</strong><span>no comprovante</span></div>
           </div>`;
         }).join('')}
       </div>` : ''}
 
     <div class="stack" style="margin-top:4px">
-      <button class="btn btn-primary" data-act="preview" data-id="${c.id}">${ico('receipt')} Gerar fatura de ${monthShort(mk)}</button>
+      <button class="btn btn-primary" data-act="preview" data-id="${c.id}">${ico('receipt')} Comprovante de ${monthShort(mk)}</button>
       <div class="btnrow">
         <button class="btn btn-ghost" data-act="edit-client" data-id="${c.id}">${ico('edit')} Editar</button>
         <button class="btn btn-danger-ghost" data-act="del-client" data-id="${c.id}">${ico('trash')} Excluir</button>
@@ -184,6 +255,7 @@ function clientView(id) {
 
 function clientFormView(id) {
   const c = id ? get.client(id) : null;
+  const defaultRate = DB.settings.tech.rate ? DB.settings.tech.rate : '';
   const content = `
     <form class="form" data-form="cliente" data-id="${c ? c.id : ''}">
       ${field('Nome completo / empresa', 'name', c ? c.name : '', 'required placeholder="Ex.: Ana Paula Ribeiro"')}
@@ -191,12 +263,12 @@ function clientFormView(id) {
       ${field('Telefone', 'phone', c ? c.phone : '', 'inputmode="tel" placeholder="(11) 90000-0000"')}
       ${field('CPF / CNPJ', 'doc', c ? c.doc : '', 'placeholder="000.000.000-00"')}
       ${field('Endereço', 'address', c ? c.address : '', 'placeholder="Rua, número – cidade/UF"')}
-      ${field('Valor da hora (R$)', 'rate', c ? c.rate : '', 'type="number" step="0.01" min="0" inputmode="decimal" required placeholder="125,00"')}
+      ${field('Valor da hora (R$)', 'rate', c ? c.rate : defaultRate, 'type="number" step="0.01" min="0" inputmode="decimal" required placeholder="125,00"')}
       <label class="field"><span>Observações</span><textarea class="input" name="notes" placeholder="Equipamentos, combinados, preferências...">${esc(c ? c.notes : '')}</textarea></label>
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${c ? 'Salvar alterações' : 'Cadastrar cliente'}</button>
       </div>
-      <p class="hint center">O valor da hora é usado no cálculo automático das horas e na fatura.</p>
+      <p class="hint center">O valor da hora é usado no cálculo automático das horas e no comprovante.</p>
     </form>`;
   return shell({ title: c ? 'Editar cliente' : 'Novo cliente', back: true }, content);
 }
