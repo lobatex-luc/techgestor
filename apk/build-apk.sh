@@ -34,8 +34,8 @@ echo "== aapt2 =="
   -R "$OUT/res.zip" \
   --min-sdk-version 24 \
   --target-sdk-version 34 \
-  --version-code 4 \
-  --version-name "2.0.2" \
+  --version-code 5 \
+  --version-name "2.0.3" \
   --auto-add-overlay
 
 echo "== dex no apk =="
@@ -53,8 +53,8 @@ if [ ! -f "$KS" ]; then
 fi
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias androiddebugkey --min-sdk-version 24 \
-  --out "$ROOT/../TechGestor-2.0.2.apk" "$OUT/aligned.apk"
+  --out "$ROOT/../TechGestor-2.0.3.apk" "$OUT/aligned.apk"
 
-"$BT/apksigner" verify --print-certs "$ROOT/../TechGestor-2.0.2.apk"
-echo "== OK: $ROOT/../TechGestor-2.0.2.apk =="
-ls -lh "$ROOT/../TechGestor-2.0.2.apk"
+"$BT/apksigner" verify --print-certs "$ROOT/../TechGestor-2.0.3.apk"
+echo "== OK: $ROOT/../TechGestor-2.0.3.apk =="
+ls -lh "$ROOT/../TechGestor-2.0.3.apk"
