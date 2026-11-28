@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_SDK_ROOT: /home/runner/android-sdk
     steps:
       - uses: actions/checkout@v4
 
@@ -20,13 +22,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Instalar SDK 34 e build-tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Instalar Android SDK 34
+        run: |
+          set -e
+          mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_SDK_ROOT/cmdline-tools"
+          mv "$ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools" "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Compilar o APK
         run: |
+          set -e
           chmod +x apk/build-apk.sh
           bash apk/build-apk.sh
 
@@ -41,3 +49,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: TechGestor-1.0.apk
+          body: |
+            APK de demonstração do TechGestor (Android 7+).
+            Baixe o `TechGestor-1.0.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
+            PIN do cofre: 1234.
