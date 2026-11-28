@@ -6,7 +6,7 @@
 
     <application
         android:label="TechGestor"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/ic_launcher"
         android:allowBackup="true"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
