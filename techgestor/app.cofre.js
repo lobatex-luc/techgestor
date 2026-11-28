@@ -14,7 +14,7 @@ function lockView() {
       <button data-act="pin-key" data-k="0">0</button>
       <button class="plain" data-act="pin-del" aria-label="Apagar">${ico('back')}</button>
     </div>
-    <p class="hint center" style="margin-top:6px">PIN de demonstração: <strong>1234</strong> · biometria simulada</p>`;
+    <p class="hint center" style="margin-top:6px">${DB.settings.pin ? 'Digite o PIN que você definiu · biometria simulada' : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre'}</p>`;
   return shell({ title: 'Senhas', subtitle: 'Cofre protegido', actions: themeBtn() + confBtn() }, content);
 }
 
@@ -89,7 +89,7 @@ function credView(id) {
       <button class="btn btn-primary" data-act="edit-cred" data-id="${p.id}">${ico('edit')} Editar credencial</button>
       <button class="btn btn-danger-ghost" data-act="del-cred" data-id="${p.id}">${ico('trash')} Excluir</button>
     </div>
-    <p class="hint center">Senhas ficam salvas apenas neste dispositivo (protótipo).</p>`;
+    <p class="hint center">Senhas ficam salvas apenas neste dispositivo.</p>`;
   return shell({ title: 'Detalhes da senha', subtitle: p.service, back: true }, content);
 }
 
