@@ -1,2 +1,2 @@
-# techgestor
+# TechGestor
 Protótipo de app para técnico de informática autônomo: clientes, horas trabalhadas, estoque e cofre de senhas. HTML/CSS/JS puro + casca Android (WebView).
