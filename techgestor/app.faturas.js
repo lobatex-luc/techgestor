@@ -1,6 +1,7 @@
 /* ---------------------- tela: faturas ---------------------- */
 function invoiceDoc(c, mk, data, number, status, sentAt) {
   const tech = DB.settings.tech;
+  const pay = DB.settings.pay || {};
   const services = data.items.length
     ? data.items.map(it => `<div class="inv-item">
         <div class="ii-main"><strong>${esc(it.desc)}</strong><span>${fmtDate(it.date)} · ${hnum(it.hours)} h × ${money(it.rate)}</span></div>
@@ -13,18 +14,19 @@ function invoiceDoc(c, mk, data, number, status, sentAt) {
         <div class="ii-val">${money(p.value)}</div>
       </div>`).join('')
     : '';
+  const foot = [tech.email, pay.pix ? `PIX: ${pay.pix}` : '', pay.bank || ''].filter(Boolean).map(esc).join('<br>');
   return `<div class="receipt">
     <div class="receipt-head">
       <div>
-        <span class="receipt-kicker">Recibo de serviços</span>
-        <h2>${esc(tech.name)}</h2>
-        <p class="receipt-period">CNPJ ${esc(tech.doc)}<br>${esc(tech.email)} · ${esc(tech.phone)}</p>
+        <span class="receipt-kicker">Comprovante de serviços</span>
+        <h2>${esc(tech.name || 'Prestador de serviços')}</h2>
+        <p class="receipt-period">${tech.doc ? 'CNPJ/CPF ' + esc(tech.doc) + '<br>' : ''}${esc(tech.email || '')}${tech.phone ? ' · ' + esc(tech.phone) : ''}</p>
       </div>
       ${statusBadge(status)}
     </div>
     <div class="receipt-parties">
       <div class="rp"><em>Cliente</em><strong>${esc(c.name)}</strong><span>${esc(c.doc || '')}</span><span>${esc(c.address || '')}</span></div>
-      <div class="rp"><em>Fatura</em><strong>Nº ${esc(number)} · ${monthLabel(mk)}</strong><span>${sentAt ? 'Enviada em ' + fmtDateTime(sentAt) : 'Documento gerado no protótipo'}</span></div>
+      <div class="rp"><em>Referência</em><strong>Nº ${esc(number)} · ${monthLabel(mk)}</strong><span>${sentAt ? 'Enviado em ' + fmtDateTime(sentAt) : 'Documento ainda não enviado'}</span></div>
     </div>
     <div class="receipt-sub">Serviços prestados</div>
     ${services}
@@ -36,7 +38,7 @@ function invoiceDoc(c, mk, data, number, status, sentAt) {
       ${data.partsTotal ? `<div class="rt-row"><span>Peças e materiais</span><strong>${money(data.partsTotal)}</strong></div>` : ''}
       <div class="rt-row grand"><span>Total</span><span>${money(data.total)}</span></div>
     </div>
-    <p class="receipt-foot">Recibo gerado por TechGestor<br>Pagamento via PIX para ${esc(tech.email)}</p>
+    <p class="receipt-foot">Comprovante gerado com TechGestor${foot ? '<br>' + foot : ''}</p>
   </div>`;
 }
 
@@ -48,15 +50,26 @@ function invoicesView() {
   }).filter(r => r.total > 0 || r.inv);
   const monthTotal = sum(rows, r => r.total);
   const filter = S.q.invClient || '';
+  const target = prevMonth(curMonth());
+  const pending = pendingClients(target);
   const history = DB.invoices
     .filter(i => !filter || i.clientId === filter)
     .slice()
     .sort((a, b) => (b.month || '').localeCompare(a.month || '') || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
+  const reminder = reminderDue() ? `<div class="alert ok">
+      ${ico('mail')}
+      <div><strong>Dia ${DB.settings.sendDay}: hora de faturar ${monthLabel(target)}</strong>
+      <span>${pending.length} cliente(s) com serviços no mês passado ainda sem envio.</span></div>
+    </div>
+    <button class="btn btn-primary btn-lg" data-act="gen-batch">${ico('receipt')} Gerar ${pending.length} comprovante(s) de ${monthShort(target)}</button>` : '';
+
   const content = `
     ${monthBar()}
+    ${reminder}
+
     <div class="card">
-      <div class="section-title"><h2>Faturas de ${monthLabel(mk)}</h2><span class="badge info">${rows.length} cliente${rows.length === 1 ? '' : 's'}</span></div>
+      <div class="section-title"><h2>Comprovantes de ${monthLabel(mk)}</h2><span class="badge info">${rows.length} cliente${rows.length === 1 ? '' : 's'}</span></div>
       <p class="hint" style="margin-top:4px">Previsto no mês: <strong style="color:var(--text)">${money(monthTotal)}</strong></p>
       <div style="margin-top:6px">
         ${rows.length ? rows.map(r => `
@@ -67,33 +80,24 @@ function invoicesView() {
             </div>
             <div class="invrow-end">
               <strong>${money(r.total)}</strong>
-              ${r.inv ? statusBadge(r.inv.status) : '<span class="badge">Não gerada</span>'}
+              ${r.inv ? statusBadge(r.inv.status) : '<span class="badge">Não gerado</span>'}
             </div>
-            <button class="btn btn-sm btn-soft" data-act="preview" data-id="${r.c.id}">Pré-visualizar</button>
-          </div>`).join('') : `<p class="hint">Nenhuma hora ou peça lançada em ${monthLabel(mk)}.</p>`}
+            <button class="btn btn-sm btn-soft" data-act="preview" data-id="${r.c.id}">Abrir</button>
+          </div>`).join('') : `<p class="hint">Nenhuma hora ou peça lançada em ${monthLabel(mk)}.${DB.clients.length ? '' : ' Cadastre um cliente para começar.'}</p>`}
       </div>
     </div>
 
-    ${S.batch ? `<div class="alert ok">${ico('check')}<div>
-        <strong>Envio automático concluído (simulação)</strong>
-        <span>${S.batch.count} fatura${S.batch.count === 1 ? '' : 's'} de ${monthLabel(S.batch.month)} enviada${S.batch.count === 1 ? '' : 's'} em ${fmtDateTime(S.batch.when)}.</span>
-      </div></div>` : ''}
-
     <div class="card">
-      <div class="section-title"><h2>Envio automático</h2>
-        <button class="switch ${DB.settings.autoSend ? 'on' : ''}" data-act="toggle-auto" aria-label="Ativar envio automático"></button>
+      <div class="section-title"><h2>Envio por e-mail</h2>
+        <button class="switch ${DB.settings.autoSend ? 'on' : ''}" data-act="toggle-auto" aria-label="Ativar lembrete de envio"></button>
       </div>
       <div class="setting-row" style="margin-top:6px">
-        <div class="sr-main"><strong>Dia do envio</strong><span>Uma vez por mês, para todos os clientes</span></div>
+        <div class="sr-main"><strong>Dia do lembrete</strong><span>O app avisa no Início a partir deste dia</span></div>
         <select class="input" data-act="send-day" style="width:88px;height:40px">
           ${Array.from({ length: 28 }, (_, i) => i + 1).map(d => `<option value="${d}" ${Number(DB.settings.sendDay) === d ? 'selected' : ''}>dia ${d}</option>`).join('')}
         </select>
       </div>
-      <div class="setting-row">
-        <div class="sr-main"><strong>Simulação</strong><span>O envio é registrado no histórico e exibido na tela de confirmação.</span></div>
-      </div>
-      <button class="btn btn-soft btn-lg" data-act="auto-send" style="margin-top:10px">${ico('mail')} Simular envio automático agora</button>
-      <p class="hint" style="margin-top:8px">Gera e envia as faturas do mês anterior que ainda não foram enviadas.</p>
+      <p class="hint" style="margin-top:8px">O TechGestor não envia e-mail sozinho: ele abre o seu aplicativo de e-mail com o comprovante pronto, e você confirma o envio.</p>
     </div>
 
     <div class="section-title"><h2>Histórico</h2><span class="badge">${history.length}</span></div>
@@ -108,45 +112,49 @@ function invoicesView() {
           <div class="avatar">${ico('receipt')}</div>
           <div class="li-main">
             <strong>${esc(cli ? cli.name : 'Cliente removido')}</strong>
-            <span>${monthLabel(inv.month)} · NF ${esc(inv.number || '—')}${inv.sentAt ? ' · ' + fmtDate(inv.sentAt.slice(0, 10)) : ''}</span>
+            <span>${monthLabel(inv.month)} · nº ${esc(inv.number || '—')}${inv.sentAt ? ' · ' + fmtDate(inv.sentAt.slice(0, 10)) : ''}</span>
           </div>
           <div class="li-end"><strong>${money(inv.total)}</strong>${statusBadge(inv.status)}</div>
         </button>`;
-      }).join('') : emptyBox('Nenhuma fatura ainda', 'Gere a fatura de um mês para começar o histórico.')}
+      }).join('') : emptyBox('Nenhum comprovante ainda', 'Abra o comprovante de um mês e envie para gerar o histórico.')}
     </div>`;
-  return shell({ title: 'Faturas', subtitle: 'Envio e histórico mensal', actions: themeBtn() + confBtn() }, content);
+  return shell({ title: 'Comprovantes', subtitle: 'Envio e histórico mensal', actions: themeBtn() + confBtn() }, content);
 }
 
 function invoicePreviewView(clientId, mk) {
   const c = get.client(clientId);
-  if (!c) return shell({ title: 'Fatura', back: true }, emptyBox('Cliente não encontrado', ''));
+  if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente não encontrado', ''));
   const inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
   const data = invoiceData(c, mk);
   const number = inv ? inv.number : peekNumber();
   const status = inv ? inv.status : 'pendente';
+  const canSend = data.total > 0;
   const content = `
     ${invoiceDoc(c, mk, data, number, status, inv ? inv.sentAt : null)}
     <div class="card">
-      <label class="field"><span>Número da nota fiscal (opcional)</span>
+      <label class="field"><span>Número do comprovante (opcional)</span>
         <input class="input" id="invoiceNumber" value="${esc(number)}" placeholder="Ex.: 0045">
       </label>
-      <label class="checkline"><input type="checkbox" checked> <span>Enviar cópia para ${esc(DB.settings.tech.email)}</span></label>
+      <label class="checkline"><input type="checkbox" id="copyMe" ${S.copyToMe ? 'checked' : ''}> <span>Enviar uma cópia para ${esc(DB.settings.tech.email || 'meu e-mail')}</span></label>
+      ${c.email ? '' : '<p class="hint" style="margin-top:6px">Este cliente não tem e-mail cadastrado — você poderá escolher o destinatário no app de e-mail.</p>'}
     </div>
     <div class="stack">
-      <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}">${ico('mail')} Enviar por e-mail agora</button>
+      <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} Enviar por e-mail</button>
+      ${canSend ? '' : '<p class="hint center">Não há horas ou peças neste mês para enviar.</p>'}
       ${inv ? '' : `<button class="btn btn-soft" data-act="save-invoice" data-id="${c.id}" data-month="${mk}">Salvar como pendente</button>`}
       ${inv && inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
-      ${inv ? `<button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir fatura</button>` : ''}
+      ${inv ? `<button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante em texto</button>` : ''}
+      ${inv ? `<button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>` : ''}
     </div>
-    <p class="hint center">Pré-visualização de ${monthLabel(mk)} — nada é enviado de verdade neste protótipo.</p>`;
-  return shell({ title: 'Pré-visualizar fatura', subtitle: c.name, back: true }, content);
+    <p class="hint center">Referência: ${monthLabel(mk)} · o envio abre seu app de e-mail com o texto pronto.</p>`;
+  return shell({ title: 'Comprovante', subtitle: `${c.name} · ${monthShort(mk)}`, back: true }, content);
 }
 
 function invoiceView(id) {
   const inv = get.invoice(id);
-  if (!inv) return shell({ title: 'Fatura', back: true }, emptyBox('Fatura não encontrada', ''));
+  if (!inv) return shell({ title: 'Comprovante', back: true }, emptyBox('Comprovante não encontrado', ''));
   const c = get.client(inv.clientId);
-  if (!c) return shell({ title: 'Fatura', back: true }, emptyBox('Cliente removido', ''));
+  if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente removido', ''));
   const data = {
     items: inv.items || [],
     parts: inv.partItems || [],
@@ -158,41 +166,42 @@ function invoiceView(id) {
     ${invoiceDoc(c, inv.month, data, inv.number, inv.status, inv.sentAt)}
     <div class="card">
       <div class="kv"><span>Status</span><strong>${statusBadge(inv.status)}</strong></div>
-      <div class="kv"><span>Enviada em</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
-      <div class="kv"><span>E-mail</span><strong>${esc(c.email)}</strong></div>
+      <div class="kv"><span>E-mail do cliente</span><strong>${esc(c.email || 'não cadastrado')}</strong></div>
+      <div class="kv"><span>Último envio</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
     </div>
     <div class="stack">
-      <button class="btn btn-primary" data-act="send-invoice" data-id="${c.id}" data-month="${inv.month}" data-inv="${inv.id}">${ico('mail')} Enviar novamente</button>
+      <button class="btn btn-primary" data-act="open-mail" data-id="${inv.id}">${ico('mail')} Abrir app de e-mail</button>
+      <button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante em texto</button>
       ${inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
-      <button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir fatura</button>
+      <button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>
     </div>`;
-  return shell({ title: 'Fatura ' + (inv.number || ''), subtitle: `${c.name} · ${monthLabel(inv.month)}`, back: true }, content);
+  return shell({ title: 'Comprovante ' + (inv.number || ''), subtitle: `${c.name} · ${monthLabel(inv.month)}`, back: true }, content);
 }
 
 function sentView(invoiceId) {
   const inv = get.invoice(invoiceId);
-  if (!inv) return shell({ title: 'Envio', back: true }, emptyBox('Fatura não encontrada', ''));
+  if (!inv) return shell({ title: 'Envio', back: true }, emptyBox('Comprovante não encontrado', ''));
   const c = get.client(inv.clientId);
   const content = `
     <div class="sent">
-      <div class="sent-ico">${ico('check')}</div>
-      <h2>Fatura enviada!</h2>
-      <p>O e-mail com o recibo de ${monthLabel(inv.month)} foi enviado para ${esc(c ? c.email : 'o cliente')}.</p>
+      <div class="sent-ico">${ico('mail')}</div>
+      <h2>Abrimos seu e-mail</h2>
+      <p>O comprovante de ${monthLabel(inv.month)} foi preparado para ${esc(c && c.email ? c.email : 'o destinatário que você escolher')}. Confirme o envio no aplicativo de e-mail.</p>
     </div>
     <div class="card">
-      <div class="kv"><span>Destinatário</span><strong>${esc(c ? c.email : '—')}</strong></div>
-      <div class="kv"><span>Assunto</span><strong>Fatura ${esc(inv.number)} · ${monthLabel(inv.month)}</strong></div>
+      <div class="kv"><span>Destinatário</span><strong>${esc(c && c.email ? c.email : '—')}</strong></div>
+      <div class="kv"><span>Assunto</span><strong>Comprovante de serviços — ${monthLabel(inv.month)}</strong></div>
       <div class="kv"><span>Total</span><strong>${money(inv.total)}</strong></div>
-      <div class="kv"><span>Horas</span><strong>${hnum(inv.hours)} h</strong></div>
+      <div class="kv"><span>Referência</span><strong>nº ${esc(inv.number || '—')}</strong></div>
       <div class="kv"><span>Status</span><strong>${statusBadge(inv.status)}</strong></div>
-      <div class="kv"><span>Enviada em</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
     </div>
-    <div class="alert info">${ico('mail')}<div><strong>Simulação</strong><span>Nenhum e-mail real foi disparado. No app final, o envio usaria o servidor de e-mail configurado.</span></div></div>
+    <div class="alert info">${ico('alert')}<div><strong>Se o e-mail não abriu</strong><span>Copie o comprovante em texto e cole na conversa ou no e-mail que preferir.</span></div></div>
     <div class="stack">
-      <button class="btn btn-primary btn-lg" data-act="conclude">Concluir</button>
-      <button class="btn btn-ghost" data-act="view-invoice" data-id="${inv.id}">Ver fatura</button>
+      <button class="btn btn-primary btn-lg" data-act="tab" data-tab="faturas">Concluir</button>
+      <button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante</button>
+      <button class="btn btn-ghost" data-act="view-invoice" data-id="${inv.id}">Ver comprovante</button>
     </div>`;
-  return shell({ title: 'Confirmação de envio', back: true }, content);
+  return shell({ title: 'Envio preparado', back: true }, content);
 }
 
 /* ---------------------- tela: ajustes ---------------------- */
@@ -208,30 +217,41 @@ function configView() {
     </div>
 
     <div class="card">
-      <div class="section-title"><h2>Seus dados (fatura)</h2></div>
+      <div class="section-title"><h2>Seus dados</h2></div>
       <form class="form" data-form="tech" style="margin-top:10px">
-        ${field('Nome / empresa', 'name', st.tech.name, 'required')}
-        ${field('CNPJ / CPF', 'doc', st.tech.doc, '')}
-        ${field('E-mail', 'email', st.tech.email, 'type="email"')}
-        ${field('Telefone', 'phone', st.tech.phone, '')}
+        ${field('Nome / empresa', 'name', st.tech.name, 'required placeholder="Ex.: Carlos Menezes"')}
+        ${field('CNPJ / CPF', 'doc', st.tech.doc, 'placeholder="00.000.000/0000-00"')}
+        ${field('E-mail dos comprovantes', 'email', st.tech.email, 'type="email" placeholder="voce@email.com"')}
+        ${field('Telefone', 'phone', st.tech.phone, 'inputmode="tel"')}
+        ${field('Valor da hora padrão (R$)', 'rate', st.tech.rate ? st.tech.rate : '', 'type="number" step="0.01" min="0" inputmode="decimal"')}
         <button class="btn btn-primary" type="submit">${ico('check')} Salvar dados</button>
       </form>
     </div>
 
     <div class="card">
+      <div class="section-title"><h2>Pagamento</h2></div>
+      <form class="form" data-form="pay" style="margin-top:10px">
+        ${field('Chave PIX', 'pix', st.pay.pix, 'placeholder="CPF, e-mail, telefone ou chave aleatória"')}
+        ${field('Dados bancários', 'bank', st.pay.bank, 'placeholder="Banco 000 · Ag 0000 · CC 00000-0"')}
+        <button class="btn btn-primary" type="submit">${ico('check')} Salvar pagamento</button>
+      </form>
+      <p class="hint" style="margin-top:8px">Aparece no rodapé do comprovante enviado ao cliente.</p>
+    </div>
+
+    <div class="card">
       <div class="section-title"><h2>Faturamento</h2></div>
       <div class="setting-row">
-        <div class="sr-main"><strong>Envio automático</strong><span>Todo dia ${esc(st.sendDay)} de cada mês</span></div>
-        <button class="switch ${st.autoSend ? 'on' : ''}" data-act="toggle-auto" aria-label="Ativar envio automático"></button>
+        <div class="sr-main"><strong>Lembrete de envio</strong><span>Avisa no Início a partir do dia ${esc(st.sendDay)}</span></div>
+        <button class="switch ${st.autoSend ? 'on' : ''}" data-act="toggle-auto" aria-label="Ativar lembrete"></button>
       </div>
       <div class="setting-row">
-        <div class="sr-main"><strong>Dia do envio</strong><span>Usado pelo envio automático</span></div>
+        <div class="sr-main"><strong>Dia do lembrete</strong><span>Usado no aviso de faturamento</span></div>
         <select class="input" data-act="send-day" style="width:96px;height:40px">
           ${Array.from({ length: 28 }, (_, i) => i + 1).map(d => `<option value="${d}" ${Number(st.sendDay) === d ? 'selected' : ''}>dia ${d}</option>`).join('')}
         </select>
       </div>
       <div class="setting-row">
-        <div class="sr-main"><strong>Próxima nota fiscal</strong><span>Número sequencial das faturas</span></div>
+        <div class="sr-main"><strong>Próximo número</strong><span>Sequência dos comprovantes</span></div>
         <strong>${String(st.nextInvoice).padStart(4, '0')}</strong>
       </div>
     </div>
@@ -239,18 +259,21 @@ function configView() {
     <div class="card">
       <div class="section-title"><h2>Segurança do cofre</h2></div>
       <form class="form" data-form="pin" style="margin-top:10px">
-        ${field('PIN de 4 dígitos', 'pin', st.pin, 'inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required')}
+        <div class="formgrid">
+          ${field('Novo PIN', 'pin', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
+          ${field('Repetir PIN', 'pin2', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
+        </div>
         <button class="btn btn-primary" type="submit">${ico('lock')} Atualizar PIN</button>
       </form>
-      <p class="hint" style="margin-top:8px">A biometria é simulada no protótipo e libera o cofre com um toque.</p>
+      <p class="hint" style="margin-top:8px">A biometria é simulada: o botão da digital libera o cofre neste aparelho.</p>
     </div>
 
     <div class="card">
-      <div class="section-title"><h2>Dados do protótipo</h2></div>
-      <p class="hint" style="margin-top:6px">Tudo é salvo no navegador deste aparelho (localStorage). Restaurar os dados de exemplo apaga suas alterações.</p>
-      <button class="btn btn-danger-ghost" data-act="reset-data" style="margin-top:10px;width:100%">${ico('trash')} Restaurar dados de exemplo</button>
+      <div class="section-title"><h2>Dados do aplicativo</h2></div>
+      <p class="hint" style="margin-top:6px">Tudo fica salvo somente neste aparelho. Apagar remove clientes, horas, estoque, senhas e comprovantes — não há como recuperar.</p>
+      <button class="btn btn-danger-ghost" data-act="wipe-data" style="margin-top:10px;width:100%">${ico('trash')} Apagar todos os dados</button>
     </div>
 
-    <p class="hint center">TechGestor · protótipo v1.0<br>Feito para técnicos de informática autônomos</p>`;
+    <p class="hint center">TechGestor · versão 2.0<br>Gestão de clientes, horas, estoque e senhas</p>`;
   return shell({ title: 'Ajustes', back: true }, content);
 }
