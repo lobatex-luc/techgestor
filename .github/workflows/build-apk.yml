@@ -42,15 +42,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: TechGestor-apk
-          path: TechGestor-2.0.1.apk
+          path: TechGestor-2.0.2.apk
 
       - name: Anexar o APK à release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: TechGestor-2.0.1.apk
+          files: TechGestor-2.0.2.apk
           body: |
             APK oficial do TechGestor (Android 7+).
-            Baixe o `TechGestor-2.0.1.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
+            Baixe o `TechGestor-2.0.2.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
             No primeiro uso o app pede seus dados e o PIN do cofre.
-            Novidades desta versão: ícones maiores na barra inferior, com animações de toque e de aba ativa.
+            Novidades desta versão: movimento em todo o app — troca de aba e de mês com transição, blocos entrando em cascata, resposta ao toque em botões, cartões e listas.
