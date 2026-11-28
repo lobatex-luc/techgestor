@@ -1,0 +1,63 @@
+/* ============================================================
+   Cabeçalho da tela e barra inferior fixa
+   Carregado depois de styles.css / nav.css / anim.css
+   ============================================================ */
+
+:root {
+  --nav-h: 78px;
+  --kb: 0px;
+}
+
+/* ---------------- cabeçalho: título à esquerda, botões à direita ---------------- */
+.screen { display: flex; flex-direction: column; min-height: 100dvh; }
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-main { flex: 1; min-width: 0; }
+.topbar h1 {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar p {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.topbar .iconbtn { flex: 0 0 auto; }
+
+/* ---------------- barra inferior: sempre fixa, sobe só com o teclado ---------------- */
+.nav {
+  bottom: var(--kb);
+  transition: bottom 0.16s ease-out;
+  will-change: bottom;
+}
+/* o botão flutuante acompanha a barra */
+.fab {
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 16px + var(--kb));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav { transition: none; }
+}
