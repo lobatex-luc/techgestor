@@ -1,0 +1,98 @@
+/* ============================================================
+   Movimento — transições de tela e feedback de toque
+   ============================================================ */
+
+/* toque em qualquer superfície interativa */
+.btn,
+.iconbtn,
+.fab,
+.li,
+.chip,
+.switch,
+.segmented button,
+.linkbtn,
+.input,
+.mini-del,
+.select,
+.alert[data-act],
+.card[data-act] {
+  transition:
+    transform 0.16s ease,
+    background-color 0.2s ease,
+    color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.btn:active,
+.fab:active,
+.chip:active,
+.linkbtn:active,
+.mini-del:active {
+  transform: scale(0.95);
+}
+.iconbtn:active { transform: scale(0.88); }
+.li:active,
+.invrow:active {
+  transform: scale(0.984);
+  background-color: var(--surface-2);
+}
+.input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.switch:active::after { width: 22px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* troca de aba, de mês e de tela */
+  .screen {
+    animation: screenIn 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+  }
+
+  /* blocos da tela entram em cascata */
+  .content > * {
+    animation: riseIn 0.34s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+  }
+  .content > *:nth-child(2) { animation-delay: 0.03s; }
+  .content > *:nth-child(3) { animation-delay: 0.06s; }
+  .content > *:nth-child(4) { animation-delay: 0.09s; }
+  .content > *:nth-child(5) { animation-delay: 0.12s; }
+  .content > *:nth-child(6) { animation-delay: 0.15s; }
+  .content > *:nth-child(n + 7) { animation-delay: 0.18s; }
+
+  /* listas e formulários aparecem junto com o bloco que os contém */
+  .list > *,
+  .form > * {
+    animation: riseIn 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+  }
+
+  .toast { animation: toastIn 0.26s cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
+  .hero-value { animation: bumpIn 0.42s cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
+  .hero { animation: heroIn 0.4s cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
+  .avatar { animation: popIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) backwards; }
+}
+
+@keyframes screenIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.994); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes riseIn {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes heroIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes bumpIn {
+  0% { opacity: 0; transform: translateY(8px) scale(0.9); }
+  70% { transform: translateY(0) scale(1.04); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.7); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
