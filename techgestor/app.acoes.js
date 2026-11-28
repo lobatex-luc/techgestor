@@ -1,6 +1,7 @@
 /* ---------------------- renderização ---------------------- */
 function view(sc) {
   switch (sc.name) {
+    case 'onboarding': return onboardingView();
     case 'inicio': return dashboardView();
     case 'clientes': return clientsView();
     case 'cliente': return clientView(sc.id);
@@ -22,13 +23,17 @@ function view(sc) {
   }
 }
 
+function currentScreen() {
+  if (!DB.onboarded) return { name: 'onboarding' };
+  return S.stack[S.stack.length - 1];
+}
+
 function render() {
   document.documentElement.dataset.theme = DB.settings.theme === 'dark' ? 'dark' : 'light';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', DB.settings.theme === 'dark' ? '#0b1220' : '#f4f6fb');
   S.listRender = null;
-  const sc = S.stack[S.stack.length - 1];
-  appEl.innerHTML = view(sc);
+  appEl.innerHTML = view(currentScreen());
   window.scrollTo(0, 0);
 }
 
@@ -49,7 +54,6 @@ function backTo(tab) {
 
 /* ---------------------- cronômetro ---------------------- */
 function startTimer(clientId) {
-  const c = get.client(clientId);
   const input = document.getElementById('timerDesc');
   const desc = (input && input.value.trim()) || 'Serviço técnico';
   if (S.timer && S.timer.clientId !== clientId) {
@@ -88,7 +92,8 @@ function stopTimer(clientId) {
   S.timer = null;
   persist();
   render();
-  toast(`${hnum(hours)} h lançadas para ${get.client(clientId) ? get.client(clientId).name : 'o cliente'}.`);
+  const c = get.client(clientId);
+  toast(`${hnum(hours)} h lançadas${c ? ' para ' + c.name : ''}.`);
 }
 
 /* ---------------------- ações ---------------------- */
@@ -190,6 +195,10 @@ document.addEventListener('click', ev => {
       push({ name: 'mov', id, type: btn.dataset.type });
       break;
     case 'pin-key': {
+      if (!DB.settings.pin) {
+        toast('Defina um PIN em Ajustes para usar o cofre.');
+        break;
+      }
       if (S.pin.length >= 4) break;
       S.pin += btn.dataset.k;
       if (S.pin.length === 4) {
@@ -279,22 +288,38 @@ document.addEventListener('click', ev => {
       const inv = buildInvoice(id, btn.dataset.month, { number });
       persist();
       render();
-      toast(`Fatura ${inv.number} salva como pendente.`);
+      toast(`Comprovante ${inv.number} salvo como pendente.`);
       break;
     }
     case 'send-invoice': {
       const numberEl = document.getElementById('invoiceNumber');
+      const copyEl = document.getElementById('copyMe');
       const number = numberEl && numberEl.value.trim();
+      const copy = copyEl ? copyEl.checked : true;
       const c = get.client(id);
       const mk = btn.dataset.month;
       if (!c) break;
       if (totalFor(id, mk) <= 0) {
-        toast('Não há horas ou peças neste mês para faturar.');
+        toast('Não há horas ou peças neste mês para enviar.');
         break;
       }
       const inv = buildInvoice(id, mk, { number, send: true });
       persist();
+      openMail(inv, copy);
       push({ name: 'enviada', invoiceId: inv.id });
+      break;
+    }
+    case 'open-mail': {
+      const inv = get.invoice(id);
+      if (inv) {
+        openMail(inv, S.copyToMe);
+        toast('Abrindo seu aplicativo de e-mail.');
+      }
+      break;
+    }
+    case 'copy-receipt': {
+      const inv = get.invoice(id);
+      if (inv) copyText(receiptText(inv), 'Comprovante');
       break;
     }
     case 'pay-invoice': {
@@ -303,53 +328,54 @@ document.addEventListener('click', ev => {
       inv.status = 'pago';
       persist();
       render();
-      toast('Fatura marcada como paga.');
+      toast('Comprovante marcado como pago.');
       break;
     }
     case 'del-invoice': {
       const inv = get.invoice(id);
-      if (!inv || !confirm('Excluir esta fatura do histórico?')) break;
+      if (!inv || !confirm('Excluir este comprovante do histórico?')) break;
       DB.invoices = DB.invoices.filter(x => x.id !== id);
       persist();
       backTo('faturas');
-      toast('Fatura excluída.');
+      toast('Comprovante excluído.');
       break;
     }
-    case 'auto-send': {
+    case 'gen-batch': {
       const target = prevMonth(curMonth());
-      const pend = DB.clients.filter(c => totalFor(c.id, target) > 0 && !DB.invoices.some(i => i.clientId === c.id && i.month === target && (i.status === 'enviado' || i.status === 'pago')));
+      const pend = pendingClients(target);
       if (!pend.length) {
-        toast(`Nenhuma fatura pendente em ${monthLabel(target)}.`);
+        toast(`Nenhum comprovante pendente em ${monthLabel(target)}.`);
         break;
       }
-      if (!confirm(`Enviar ${pend.length} fatura(s) de ${monthLabel(target)} por e-mail?`)) break;
-      pend.forEach(c => buildInvoice(c.id, target, { send: true }));
+      if (!confirm(`Gerar ${pend.length} comprovante(s) de ${monthLabel(target)}?`)) break;
+      pend.forEach(c => buildInvoice(c.id, target, {}));
       persist();
-      S.batch = { count: pend.length, month: target, when: nowISO() };
-      render();
-      toast('Envio automático concluído (simulação).');
+      S.month = target;
+      go('faturas');
+      toast(`${pend.length} comprovante(s) de ${monthLabel(target)} gerado(s). Abra cada um para enviar.`);
       break;
     }
     case 'toggle-auto':
       DB.settings.autoSend = !DB.settings.autoSend;
       persist();
       render();
-      toast(DB.settings.autoSend ? 'Envio automático ativado.' : 'Envio automático desativado.');
+      toast(DB.settings.autoSend ? 'Lembrete de envio ativado.' : 'Lembrete de envio desativado.');
       break;
-    case 'reset-data':
-      if (!confirm('Restaurar os dados de exemplo? Suas alterações serão perdidas.')) break;
-      DB = seed();
+    case 'wipe-data':
+      if (!confirm('Apagar TODOS os dados deste aplicativo? Não há como recuperar.')) break;
+      if (!confirm('Tem certeza? Clientes, horas, estoque, senhas e comprovantes serão apagados.')) break;
+      DB = emptyDB();
       persist();
       S.timer = null;
       S.vault = false;
       S.pin = '';
       S.batch = null;
       S.q = {};
-      backTo('inicio');
-      toast('Dados de exemplo restaurados.');
-      break;
-    case 'conclude':
-      backTo('faturas');
+      S.month = curMonth();
+      S.stack = [{ name: 'inicio' }];
+      S.tab = 'inicio';
+      render();
+      toast('Dados apagados. Configure o app novamente.');
       break;
     default:
       break;
@@ -363,11 +389,14 @@ document.addEventListener('change', ev => {
     DB.settings.sendDay = Number(el.value);
     persist();
     render();
-    toast(`Envio automático configurado para o dia ${DB.settings.sendDay}.`);
+    toast(`Lembrete configurado para o dia ${DB.settings.sendDay}.`);
   }
   if (el.dataset.act === 'filter-inv') {
     S.q.invClient = el.value;
     render();
+  }
+  if (el.id === 'copyMe') {
+    S.copyToMe = el.checked;
   }
 });
 
@@ -388,6 +417,33 @@ document.addEventListener('submit', ev => {
   const kind = form.dataset.form;
   const id = form.dataset.id || '';
   const text = v => String(v == null ? '' : v).trim();
+
+  if (kind === 'onboarding') {
+    const name = text(data.name);
+    const email = text(data.email);
+    const pin = text(data.pin);
+    if (!name) return toast('Informe seu nome ou empresa.');
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('Informe um e-mail válido para os comprovantes.');
+    if (!/^\d{4}$/.test(pin)) return toast('O PIN precisa ter 4 dígitos.');
+    if (pin !== text(data.pin2)) return toast('Os PINs não conferem.');
+    DB.settings.tech = {
+      name,
+      doc: text(data.doc),
+      email,
+      phone: text(data.phone),
+      rate: num(data.rate)
+    };
+    DB.settings.pin = pin;
+    DB.onboarded = true;
+    persist();
+    S.stack = [{ name: 'inicio' }];
+    S.tab = 'inicio';
+    render();
+    toast('Tudo pronto! Cadastre seu primeiro cliente.');
+    return;
+  }
+
+  if (!DB.onboarded) return;
 
   if (kind === 'cliente') {
     const name = text(data.name);
@@ -482,6 +538,7 @@ document.addEventListener('submit', ev => {
   if (kind === 'cred') {
     const service = text(data.service);
     if (!service) return toast('Informe o serviço.');
+    if (!DB.clients.length) return toast('Cadastre um cliente antes de guardar senhas.');
     const payload = {
       clientId: text(data.clientId) || (DB.clients[0] ? DB.clients[0].id : ''),
       service,
@@ -504,21 +561,33 @@ document.addEventListener('submit', ev => {
   }
 
   if (kind === 'tech') {
+    const name = text(data.name);
+    if (!name) return toast('Informe seu nome ou empresa.');
     DB.settings.tech = {
-      name: text(data.name) || 'Técnico',
+      name,
       doc: text(data.doc),
       email: text(data.email),
-      phone: text(data.phone)
+      phone: text(data.phone),
+      rate: num(data.rate)
     };
     persist();
     render();
-    toast('Dados do prestador atualizados.');
+    toast('Seus dados foram atualizados.');
+    return;
+  }
+
+  if (kind === 'pay') {
+    DB.settings.pay = { pix: text(data.pix), bank: text(data.bank) };
+    persist();
+    render();
+    toast('Dados de pagamento salvos.');
     return;
   }
 
   if (kind === 'pin') {
     const pin = text(data.pin);
     if (!/^\d{4}$/.test(pin)) return toast('O PIN precisa ter 4 dígitos.');
+    if (pin !== text(data.pin2)) return toast('Os PINs não conferem.');
     DB.settings.pin = pin;
     persist();
     render();
