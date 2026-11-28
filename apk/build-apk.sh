@@ -15,7 +15,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/assets/www"
 
 echo "== assets =="
-cp "$ROOT/../techgestor/index.html" "$ROOT/../techgestor/styles.css" "$ROOT/../techgestor/app.js" "$OUT/assets/www/"
+cp "$ROOT/../techgestor/index.html" "$ROOT/../techgestor/styles.css" "$ROOT"/../techgestor/*.js "$OUT/assets/www/"
 
 echo "== javac =="
 javac -source 8 -target 8 -bootclasspath "$PLATFORM" -d "$OUT/classes" \
