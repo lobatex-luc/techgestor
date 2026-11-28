@@ -1,0 +1,277 @@
+/* ---------------------- tela: início ---------------------- */
+function clientRow(c) {
+  const h = hoursOf(c.id, S.month);
+  const parts = partsOf(c.id, S.month);
+  return `<button class="li" data-act="open-client" data-id="${c.id}">
+      <div class="avatar">${initials(c.name)}</div>
+      <div class="li-main">
+        <strong>${esc(c.name)}</strong>
+        <span>${hnum(h)} h · ${money(c.rate)}/h${parts ? ` · peças ${money(parts)}` : ''}</span>
+      </div>
+      <div class="li-end">
+        <strong>${money(h * c.rate + parts)}</strong>
+        <span class="li-sub">este mês</span>
+      </div>
+    </button>`;
+}
+
+function dashboardView() {
+  const mk = S.month;
+  const per = DB.clients.map(c => ({ c, h: hoursOf(c.id, mk), parts: partsOf(c.id, mk), total: totalFor(c.id, mk) }));
+  const active = per.filter(x => x.total > 0);
+  const hours = sum(active, x => x.h);
+  const parts = sum(active, x => x.parts);
+  const total = sum(active, x => x.total);
+  const low = DB.items.filter(i => i.qty <= i.minQty);
+
+  const content = `
+    ${monthBar()}
+    <section class="hero">
+      <span class="hero-kicker">${ico('wallet')} Total a receber</span>
+      <strong class="hero-value">${money(total)}</strong>
+      <div class="hero-foot">
+        <span>${monthLabel(mk)}</span>
+        <span>${hnum(hours)} h · ${active.length} cliente${active.length === 1 ? '' : 's'}</span>
+      </div>
+    </section>
+    <div class="statgrid">
+      <div class="card stat">
+        <span class="stat-kicker">${ico('clock')} Horas</span>
+        <strong>${hnum(hours)} h</strong>
+        <small>horas registradas no mês</small>
+      </div>
+      <div class="card stat">
+        <span class="stat-kicker">${ico('parts')} Peças</span>
+        <strong>${money(parts)}</strong>
+        <small>somadas às faturas</small>
+      </div>
+    </div>
+    ${low.length ? `<button class="alert warn" data-act="tab" data-tab="estoque" style="border:0;text-align:left;width:100%;cursor:pointer">
+        ${ico('alert')}
+        <div><strong>${low.length} item${low.length === 1 ? '' : 's'} abaixo do mínimo</strong><span>${esc(low.slice(0, 2).map(i => i.name).join(', '))}${low.length > 2 ? '…' : ''}</span></div>
+      </button>` : ''}
+    <div class="section-title"><h2>Clientes do mês</h2><button class="linkbtn" data-act="tab" data-tab="clientes">Ver todos</button></div>
+    <div class="list">
+      ${active.length ? active.map(x => clientRow(x.c)).join('') : emptyBox('Sem horas neste mês', 'Registre horas para ver o total a receber por cliente.')}
+    </div>
+    <div class="section-title"><h2>Atalhos</h2></div>
+    <div class="quick">
+      <button class="btn btn-primary" data-act="tab" data-tab="clientes">${ico('plus')} Lançar horas</button>
+      <button class="btn btn-soft" data-act="tab" data-tab="faturas">${ico('receipt')} Faturas</button>
+    </div>`;
+
+  return shell({ title: 'TechGestor', subtitle: 'Serviços, horas e faturamento', actions: themeBtn() + confBtn() }, content);
+}
+
+/* ---------------------- tela: clientes ---------------------- */
+function clientsView() {
+  S.listRender = () => {
+    const q = (S.q.clientes || '').toLowerCase();
+    const list = DB.clients.filter(c => !q || [c.name, c.email, c.phone, c.doc].join(' ').toLowerCase().includes(q));
+    if (!list.length) return emptyBox('Nenhum cliente encontrado', 'Toque no botão + para cadastrar um novo cliente.');
+    return list.map(c => clientRow(c)).join('');
+  };
+  const content = `
+    <div class="searchbar">
+      ${ico('search')}
+      <input id="searchInput" data-key="clientes" placeholder="Buscar por nome, e-mail ou CPF/CNPJ" value="${esc(S.q.clientes || '')}" autocomplete="off">
+    </div>
+    <div class="list" id="listHost">${S.listRender()}</div>
+    <button class="fab" data-act="new-client" aria-label="Novo cliente">${ico('plus')}</button>`;
+  return shell({ title: 'Clientes', subtitle: `${DB.clients.length} cadastrados`, actions: themeBtn() + confBtn() }, content);
+}
+
+function clientView(id) {
+  const c = get.client(id);
+  if (!c) return shell({ title: 'Cliente', back: true }, emptyBox('Cliente não encontrado', ''));
+  const mk = S.month;
+  const entries = DB.entries
+    .filter(e => e.clientId === id && e.date.startsWith(mk))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const moves = DB.moves
+    .filter(m => m.type === 'out' && m.clientId === id && m.date.startsWith(mk))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const hours = sum(entries, e => num(e.hours));
+  const parts = sum(moves, m => { const it = get.item(m.itemId); return it ? it.salePrice * m.qty : 0; });
+  const total = hours * c.rate + parts;
+  const mine = S.timer && S.timer.clientId === id ? S.timer : null;
+  const clock = fmtClock(mine ? timerElapsed() : 0);
+  const timerButtons = mine && mine.running
+    ? `<button class="btn btn-soft" data-act="timer-pause">${ico('pause')} Pausar</button>
+       <button class="btn btn-danger-ghost" data-act="timer-stop" data-id="${c.id}">${ico('stop')} Parar e lançar</button>`
+    : mine && mine.acc > 0
+      ? `<button class="btn btn-primary" data-act="timer-start" data-id="${c.id}">${ico('play')} Retomar</button>
+         <button class="btn btn-danger-ghost" data-act="timer-stop" data-id="${c.id}">${ico('stop')} Parar e lançar</button>`
+      : `<button class="btn btn-primary" data-act="timer-start" data-id="${c.id}">${ico('play')} Iniciar cronômetro</button>`;
+
+  const content = `
+    <div class="card profile">
+      <div class="avatar lg">${initials(c.name)}</div>
+      <h2>${esc(c.name)}</h2>
+      <span class="badge">${esc(c.doc || 'Sem documento')}</span>
+      <div class="contact">
+        <a class="contact-row" href="mailto:${esc(c.email)}">${ico('mail')}<span>${esc(c.email || '—')}</span></a>
+        <a class="contact-row" href="tel:${esc((c.phone || '').replace(/\D/g, ''))}">${ico('phone')}<span>${esc(c.phone || '—')}</span></a>
+        <div class="contact-row">${ico('home')}<span>${esc(c.address || '—')}</span></div>
+      </div>
+    </div>
+
+    ${monthBar()}
+
+    <div class="card kpis">
+      <div><span>Horas</span><strong>${hnum(hours)} h</strong></div>
+      <div><span>Valor/hora</span><strong>${money(c.rate)}</strong></div>
+      <div><span>Total</span><strong class="accent">${money(total)}</strong></div>
+    </div>
+
+    <div class="card">
+      <div class="timer-head">
+        <span class="kicker">${ico('clock')} Cronômetro</span>
+        <strong id="timerClock">${clock}</strong>
+      </div>
+      <input class="input" id="timerDesc" placeholder="Descrição do serviço" value="${esc(mine ? mine.desc : '')}">
+      <div class="timer-actions">${timerButtons}</div>
+    </div>
+
+    <div class="section-title">
+      <h2>Horas e serviços</h2>
+      <button class="linkbtn" data-act="new-hours" data-id="${c.id}">+ lançar manual</button>
+    </div>
+    <div class="list">
+      ${entries.length ? entries.map(e => `
+        <div class="entry">
+          <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('clock')}</div>
+          <div class="entry-main">
+            <strong>${esc(e.description || 'Serviço')}</strong>
+            <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}</span>
+          </div>
+          <div class="entry-end">
+            <strong>${money(num(e.hours) * c.rate)}</strong>
+            <span>${hnum(e.hours)} h</span>
+          </div>
+          <button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button>
+        </div>`).join('') : emptyBox('Nenhuma hora em ' + monthLabel(mk), 'Use o cronômetro ou lance as horas manualmente.')}
+    </div>
+
+    ${moves.length ? `
+      <div class="section-title"><h2>Peças utilizadas</h2><button class="linkbtn" data-act="tab" data-tab="estoque">estoque</button></div>
+      <div class="list">
+        ${moves.map(m => {
+          const it = get.item(m.itemId);
+          return `<div class="entry">
+            <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('box')}</div>
+            <div class="entry-main"><strong>${esc(it ? it.name : 'Item removido')}</strong><span>${fmtDate(m.date)} · ${m.qty} un</span></div>
+            <div class="entry-end"><strong>${money(it ? it.salePrice * m.qty : 0)}</strong><span>na fatura</span></div>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
+
+    <div class="stack" style="margin-top:4px">
+      <button class="btn btn-primary" data-act="preview" data-id="${c.id}">${ico('receipt')} Gerar fatura de ${monthShort(mk)}</button>
+      <div class="btnrow">
+        <button class="btn btn-ghost" data-act="edit-client" data-id="${c.id}">${ico('edit')} Editar</button>
+        <button class="btn btn-danger-ghost" data-act="del-client" data-id="${c.id}">${ico('trash')} Excluir</button>
+      </div>
+    </div>`;
+
+  return shell({
+    title: c.name,
+    subtitle: `${money(c.rate)} por hora`,
+    back: true,
+    actions: `<button class="iconbtn" data-act="edit-client" data-id="${c.id}" aria-label="Editar">${ico('edit')}</button>`
+  }, content);
+}
+
+function clientFormView(id) {
+  const c = id ? get.client(id) : null;
+  const content = `
+    <form class="form" data-form="cliente" data-id="${c ? c.id : ''}">
+      ${field('Nome completo / empresa', 'name', c ? c.name : '', 'required placeholder="Ex.: Ana Paula Ribeiro"')}
+      ${field('E-mail', 'email', c ? c.email : '', 'type="email" placeholder="cliente@email.com"')}
+      ${field('Telefone', 'phone', c ? c.phone : '', 'inputmode="tel" placeholder="(11) 90000-0000"')}
+      ${field('CPF / CNPJ', 'doc', c ? c.doc : '', 'placeholder="000.000.000-00"')}
+      ${field('Endereço', 'address', c ? c.address : '', 'placeholder="Rua, número – cidade/UF"')}
+      ${field('Valor da hora (R$)', 'rate', c ? c.rate : '', 'type="number" step="0.01" min="0" inputmode="decimal" required placeholder="125,00"')}
+      <label class="field"><span>Observações</span><textarea class="input" name="notes" placeholder="Equipamentos, combinados, preferências...">${esc(c ? c.notes : '')}</textarea></label>
+      <div class="form-actions">
+        <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${c ? 'Salvar alterações' : 'Cadastrar cliente'}</button>
+      </div>
+      <p class="hint center">O valor da hora é usado no cálculo automático das horas e na fatura.</p>
+    </form>`;
+  return shell({ title: c ? 'Editar cliente' : 'Novo cliente', back: true }, content);
+}
+
+function hoursFormView(clientId) {
+  const c = get.client(clientId);
+  if (!c) return shell({ title: 'Lançar horas', back: true }, emptyBox('Cliente não encontrado', ''));
+  const content = `
+    <div class="card">
+      <div class="kpis">
+        <div><span>Cliente</span><strong style="font-size:14px">${esc(c.name)}</strong></div>
+        <div><span>Valor/hora</span><strong>${money(c.rate)}</strong></div>
+      </div>
+    </div>
+    <form class="form" data-form="horas" data-id="${c.id}">
+      <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${todayISO()}" required></label>
+      <div class="formgrid">
+        ${field('Horas', 'hours', '', 'type="number" step="0.25" min="0.25" inputmode="decimal" required placeholder="2,5"')}
+        ${field('Valor/hora', 'rate', c.rate, 'type="number" readonly')}
+      </div>
+      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required></textarea></label>
+      <div class="form-actions">
+        <button class="btn btn-primary btn-lg" type="submit">${ico('check')} Lançar horas</button>
+      </div>
+      <p class="hint center">O valor é calculado automaticamente: horas × valor da hora.</p>
+    </form>`;
+  return shell({ title: 'Lançar horas', subtitle: c.name, back: true }, content);
+}
+
+/* ---------------------- tela: estoque ---------------------- */
+function itemRow(it) {
+  const low = it.qty <= it.minQty;
+  return `<button class="li" data-act="open-item" data-id="${it.id}">
+      <div class="avatar ${low ? 'warn' : ''}">${ico('box')}</div>
+      <div class="li-main">
+        <strong>${esc(it.name)}</strong>
+        <span>${esc(it.category)} · ${money(it.salePrice)}</span>
+      </div>
+      <div class="li-end">
+        <strong>${it.qty} un</strong>
+        ${low ? '<span class="badge danger">Baixo</span>' : `<span class="li-sub">mín. ${it.minQty}</span>`}
+      </div>
+    </button>`;
+}
+
+function stockView() {
+  S.listRender = () => {
+    const q = (S.q.estoque || '').toLowerCase();
+    const list = DB.items
+      .filter(it => !q || [it.name, it.category].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => (a.qty <= a.minQty ? -1 : 0) - (b.qty <= b.minQty ? -1 : 0) || a.name.localeCompare(b.name));
+    if (!list.length) return emptyBox('Nenhum item encontrado', 'Toque no botão + para cadastrar uma peça ou componente.');
+    return list.map(itemRow).join('');
+  };
+  const low = DB.items.filter(i => i.qty <= i.minQty).length;
+  const stockValue = sum(DB.items, i => i.qty * i.costPrice);
+  const content = `
+    <div class="statgrid">
+      <div class="card stat">
+        <span class="stat-kicker">${ico('box')} Itens</span>
+        <strong>${DB.items.length}</strong>
+        <small>${sum(DB.items, i => i.qty)} unidades</small>
+      </div>
+      <div class="card stat">
+        <span class="stat-kicker">${ico('wallet')} Em estoque</span>
+        <strong style="font-size:17px">${money(stockValue)}</strong>
+        <small>a preço de custo</small>
+      </div>
+    </div>
+    ${low ? `<div class="alert warn">${ico('alert')}<div><strong>${low} item${low === 1 ? '' : 's'} abaixo do mínimo</strong><span>Reponha para não ficar sem peças nos atendimentos.</span></div></div>` : ''}
+    <div class="searchbar">
+      ${ico('search')}
+      <input id="searchInput" data-key="estoque" placeholder="Buscar item ou categoria" value="${esc(S.q.estoque || '')}" autocomplete="off">
+    </div>
+    <div class="list" id="listHost">${S.listRender()}</div>
+    <button class="fab" data-act="new-item" aria-label="Novo item">${ico('plus')}</button>`;
+  return shell({ title: 'Estoque', subtitle: `${DB.items.length} itens cadastrados`, actions: themeBtn() + confBtn() }, content);
+}
