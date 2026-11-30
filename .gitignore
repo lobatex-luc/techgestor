@@ -4,3 +4,4 @@ apk/release.keystore
 apk/LEIA-KEYSTORE.txt
 *.apk
 *.jks
+build.log
