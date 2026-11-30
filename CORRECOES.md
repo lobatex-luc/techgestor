@@ -26,7 +26,26 @@
 - **Cronômetro nunca negativo** quando o relógio do aparelho volta.
 - **Acessibilidade.** Campos de senha, busca, filtros e seletores de dia ganharam
   rótulo/`aria-label`; os pontos do PIN são anunciados como status.
+- **Capturas de tela bloqueadas.** `FLAG_SECURE` impede print e miniatura no
+  seletor de apps recentes, porque a lista de senhas fica na tela.
 - Release `v2.0.4` publicada com o APK gerado pelo workflow.
+
+### Pendência de assinatura (ação sua)
+
+O repositório não tem keystore de release cadastrado nos secrets, então o build
+assina com um keystore de debug **gerado a cada execução**. Isso quer dizer que o
+APK 2.0.4 instala em aparelho limpo, mas não atualiza por cima do 2.0.3 (chaves
+diferentes): é preciso desinstalar antes. Para releases atualizáveis:
+
+```sh
+keytool -genkeypair -keystore techgestor-release.jks -alias techgestor \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=TechGestor, O=TechGestor, C=BR"
+base64 -w0 techgestor-release.jks > keystore.b64
+```
+
+Cadastre em Settings → Secrets and variables → Actions: `TECHGESTOR_KEYSTORE_B64`
+(conteúdo do `keystore.b64`), `TECHGESTOR_KEYSTORE_PASSWORD`, `TECHGESTOR_KEY_ALIAS`
+e `TECHGESTOR_KEY_PASSWORD`. O keystore nunca vai para o repositório.
 
 ## Versão anterior (commit 694fb71, sobre 3460135)
 
