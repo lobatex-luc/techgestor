@@ -19,11 +19,12 @@ function onboardingView() {
 
       <div class="card" style="padding:13px">
         <strong style="font-size:13.5px">PIN do cofre de senhas</strong>
-        <p class="hint" style="margin:3px 0 9px">Quatro dígitos para proteger as senhas dos seus clientes.</p>
+        <p class="hint" style="margin:3px 0 9px">Quatro dígitos que cifram as senhas dos seus clientes. Sem ele, ninguém lê o cofre.</p>
         <div class="formgrid">
           ${field('PIN', 'pin', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
           ${field('Repetir PIN', 'pin2', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
         </div>
+        <p class="hint" style="margin-top:8px">Não há como recuperar o PIN: sem ele, as senhas guardadas não podem ser lidas.</p>
       </div>
 
       <div class="form-actions">
@@ -48,6 +49,7 @@ function reminderDue() {
 /* ---------------------- tela: início ---------------------- */
 function clientRow(c) {
   const h = hoursOf(c.id, S.month);
+  const hoursValue = hoursValueOf(c.id, S.month);
   const parts = partsOf(c.id, S.month);
   return `<button class="li" data-act="open-client" data-id="${c.id}">
       <div class="avatar">${initials(c.name)}</div>
@@ -56,7 +58,7 @@ function clientRow(c) {
         <span>${hnum(h)} h · ${money(c.rate)}/h${parts ? ` · peças ${money(parts)}` : ''}</span>
       </div>
       <div class="li-end">
-        <strong>${money(h * c.rate + parts)}</strong>
+        <strong>${money(hoursValue + parts)}</strong>
         <span class="li-sub">este mês</span>
       </div>
     </button>`;
@@ -162,8 +164,9 @@ function clientView(id) {
     .filter(m => m.type === 'out' && m.clientId === id && m.date.startsWith(mk))
     .sort((a, b) => b.date.localeCompare(a.date));
   const hours = sum(entries, e => num(e.hours));
-  const parts = sum(moves, m => { const it = get.item(m.itemId); return it ? it.salePrice * m.qty : 0; });
-  const total = hours * c.rate + parts;
+  const hoursValue = hoursValueOf(id, mk);
+  const parts = partsOf(id, mk);
+  const total = hoursValue + parts;
   const mine = S.timer && S.timer.clientId === id ? S.timer : null;
   const clock = fmtClock(mine ? timerElapsed() : 0);
   const timerButtons = mine && mine.running
@@ -202,6 +205,7 @@ function clientView(id) {
       </div>
       <input class="input" id="timerDesc" placeholder="Descrição do serviço" value="${esc(mine ? mine.desc : '')}">
       <div class="timer-actions">${timerButtons}</div>
+      <p class="hint" style="margin-top:8px">O cronômetro continua contando mesmo se o app for fechado.</p>
     </div>
 
     <div class="section-title">
@@ -217,7 +221,7 @@ function clientView(id) {
             <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}</span>
           </div>
           <div class="entry-end">
-            <strong>${money(num(e.hours) * c.rate)}</strong>
+            <strong>${money(num(e.hours) * entryRate(e))}</strong>
             <span>${hnum(e.hours)} h</span>
           </div>
           <button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button>
@@ -229,10 +233,11 @@ function clientView(id) {
       <div class="list">
         ${moves.map(m => {
           const it = get.item(m.itemId);
+          const name = m.itemName || (it ? it.name : 'Item removido');
           return `<div class="entry">
             <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('box')}</div>
-            <div class="entry-main"><strong>${esc(it ? it.name : 'Item removido')}</strong><span>${fmtDate(m.date)} · ${m.qty} un</span></div>
-            <div class="entry-end"><strong>${money(it ? it.salePrice * m.qty : 0)}</strong><span>no comprovante</span></div>
+            <div class="entry-main"><strong>${esc(name)}</strong><span>${fmtDate(m.date)} · ${m.qty} un</span></div>
+            <div class="entry-end"><strong>${money(movePrice(m) * num(m.qty))}</strong><span>no comprovante</span></div>
           </div>`;
         }).join('')}
       </div>` : ''}
@@ -268,7 +273,7 @@ function clientFormView(id) {
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${c ? 'Salvar alterações' : 'Cadastrar cliente'}</button>
       </div>
-      <p class="hint center">O valor da hora é usado no cálculo automático das horas e no comprovante.</p>
+      <p class="hint center">O valor da hora vale para os próximos lançamentos; os já feitos guardam o valor da época.</p>
     </form>`;
   return shell({ title: c ? 'Editar cliente' : 'Novo cliente', back: true }, content);
 }
@@ -285,15 +290,12 @@ function hoursFormView(clientId) {
     </div>
     <form class="form" data-form="horas" data-id="${c.id}">
       <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${todayISO()}" required></label>
-      <div class="formgrid">
-        ${field('Horas', 'hours', '', 'type="number" step="0.25" min="0.25" inputmode="decimal" required placeholder="2,5"')}
-        ${field('Valor/hora', 'rate', c.rate, 'type="number" readonly')}
-      </div>
+      ${field('Horas', 'hours', '', 'type="number" step="0.25" min="0.25" inputmode="decimal" required placeholder="2,5"')}
       <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required></textarea></label>
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} Lançar horas</button>
       </div>
-      <p class="hint center">O valor é calculado automaticamente: horas × valor da hora.</p>
+      <p class="hint center">O valor é calculado com o valor/hora do cliente no momento do lançamento.</p>
     </form>`;
   return shell({ title: 'Lançar horas', subtitle: c.name, back: true }, content);
 }

@@ -2,12 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.techgestor.app">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-
+    <!-- Sem INTERNET: todo o conteúdo vem dos assets locais. Nada sai do aparelho. -->
     <application
         android:label="TechGestor"
         android:icon="@drawable/ic_launcher"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">

@@ -47,8 +47,17 @@ function pdfWrap(s, maxW, size, bold) {
   let cur = '';
   words.forEach(word => {
     const test = cur ? cur + ' ' + word : word;
-    if (!cur || pdfWidth(test, size, bold) <= maxW) cur = test;
-    else { lines.push(cur); cur = word; }
+    if (pdfWidth(test, size, bold) <= maxW) { cur = test; return; }
+    if (cur) { lines.push(cur); cur = ''; }
+    if (pdfWidth(word, size, bold) <= maxW) { cur = word; return; }
+    /* palavra maior que a linha inteira (URL, código): quebra por caractere */
+    let chunk = '';
+    for (let i = 0; i < word.length; i++) {
+      const next = chunk + word[i];
+      if (chunk && pdfWidth(next, size, bold) > maxW) { lines.push(chunk); chunk = word[i]; }
+      else chunk = next;
+    }
+    cur = chunk;
   });
   if (cur) lines.push(cur);
   return lines.length ? lines : [''];
@@ -219,8 +228,8 @@ function receiptPdf(inv) {
     space(s + 7);
   }
   totalLine('Total de horas', hnum(inv.hours) + ' h');
-  totalLine('Valor da hora', money(inv.rate));
-  totalLine('Serviços', money(num(inv.hours) * num(inv.rate)));
+  if (inv.rate != null) totalLine('Valor da hora', money(inv.rate));
+  totalLine('Serviços', money(invoiceHoursValue(inv)));
   if (num(inv.parts)) totalLine('Peças e materiais', money(inv.parts));
   space(2);
   rule(0.88);
@@ -305,7 +314,7 @@ function downloadPdf(bytes, name) {
  * No APK usa a ponte AndroidShare; no navegador usa o menu de
  * compartilhamento (arquivo + texto) e, sem ele, baixa o PDF e abre o e-mail.
  */
-function sendReceiptWithPdf(inv, withCopy) {
+function sendReceiptWithPdf(inv) {
   const bytes = receiptPdf(inv);
   const name = pdfFileName(inv);
   const subject = pdfSubject(inv);
@@ -316,7 +325,7 @@ function sendReceiptWithPdf(inv, withCopy) {
     try {
       if (bridge.sharePdf(bytesToBase64(bytes), name, subject, body) !== 'text') return 'android';
       toast('Seu Android não permitiu anexar aqui. Envie o texto e anexe o PDF salvo em Downloads.');
-      openMail(inv, withCopy);
+      openMailto(inv, false);
       return 'mail';
     } catch (e) {}
   }
@@ -333,6 +342,6 @@ function sendReceiptWithPdf(inv, withCopy) {
 
   downloadPdf(bytes, name);
   toast('PDF salvo em Downloads. Anexe-o ao e-mail que vai abrir.');
-  openMail(inv, withCopy);
+  openMailto(inv, false);
   return 'download';
 }

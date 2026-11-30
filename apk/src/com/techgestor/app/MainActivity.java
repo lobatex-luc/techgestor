@@ -19,17 +19,21 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Casca Android do protótipo TechGestor.
+ * Casca Android do TechGestor.
  *
- * Os arquivos do protótipo (index.html, styles.css, app.js) ficam em assets/www e são
- * servidos por uma origem https virtual (techgestor.local). Assim o localStorage do
- * WebView funciona como em um site normal e os dados continuam salvos no aparelho.
+ * Os arquivos do app ficam em assets/www e são servidos por uma origem https
+ * virtual (techgestor.local). Assim o localStorage do WebView funciona como em
+ * um site normal e os dados continuam salvos no aparelho.
+ *
+ * O app não usa rede: o manifest não pede INTERNET e as páginas são restritas
+ * por Content-Security-Policy a recursos locais.
  */
 public class MainActivity extends Activity {
 
@@ -75,8 +79,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                String path = request.getUrl().getPath();
-                return assetResponse(path);
+                return assetResponse(request.getUrl().getPath());
             }
 
             @Override
@@ -95,12 +98,18 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Ponte usada pelo app (window.AndroidShare): recebe o comprovante em PDF
-     * e abre o compartilhamento do Android com o arquivo anexado e o texto pronto.
+     * Ponte usada pelo app (window.AndroidShare): recebe um arquivo em base64
+     * (PDF do comprovante ou JSON do backup) e abre o compartilhamento do
+     * Android com o arquivo anexado e o texto pronto.
      */
     private class ShareBridge {
         @JavascriptInterface
         public String sharePdf(final String base64, final String name, final String subject, final String body) {
+            return shareFile(base64, name, "application/pdf", subject, body);
+        }
+
+        @JavascriptInterface
+        public String shareFile(final String base64, final String name, final String mime, final String subject, final String body) {
             if (base64 == null || base64.length() == 0) return "text";
             final byte[] bytes;
             try {
@@ -108,27 +117,28 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "text";
             }
-            final String fileName = (name == null || name.trim().length() == 0) ? "comprovante.pdf" : name.trim();
+            final String fileName = (name == null || name.trim().length() == 0) ? "techgestor.bin" : name.trim();
+            final String type = (mime == null || mime.trim().length() == 0) ? "application/octet-stream" : mime.trim();
             final String mailSubject = subject == null ? "" : subject;
             final String mailBody = body == null ? "" : body;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    sharePdfFile(bytes, fileName, mailSubject, mailBody);
+                    shareFileNow(bytes, fileName, type, mailSubject, mailBody);
                 }
             });
             return "ok";
         }
     }
 
-    private void sharePdfFile(byte[] bytes, String name, String subject, String body) {
+    private void shareFileNow(byte[] bytes, String name, String mime, String subject, String body) {
         Uri uri = null;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             OutputStream out = null;
             try {
                 ContentValues cv = new ContentValues();
                 cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-                cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TechGestor");
                 uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
                 if (uri != null) {
@@ -146,7 +156,7 @@ public class MainActivity extends Activity {
         }
         Intent send = new Intent(Intent.ACTION_SEND);
         if (uri != null) {
-            send.setType("application/pdf");
+            send.setType(mime);
             send.putExtra(Intent.EXTRA_STREAM, uri);
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } else {
@@ -155,7 +165,7 @@ public class MainActivity extends Activity {
         send.putExtra(Intent.EXTRA_SUBJECT, subject);
         send.putExtra(Intent.EXTRA_TEXT, body);
         try {
-            startActivity(Intent.createChooser(send, "Enviar comprovante"));
+            startActivity(Intent.createChooser(send, "Enviar do TechGestor"));
         } catch (Exception ignored) {
         }
     }
@@ -173,6 +183,9 @@ public class MainActivity extends Activity {
             path = "/index.html";
         }
         String rel = path.startsWith("/") ? path.substring(1) : path;
+        if (rel.contains("..")) {
+            return notFound();
+        }
         String ext = rel.contains(".")
                 ? rel.substring(rel.lastIndexOf('.') + 1).toLowerCase()
                 : "html";
@@ -185,14 +198,31 @@ public class MainActivity extends Activity {
             res.setResponseHeaders(headers);
             return res;
         } catch (Exception e) {
-            return null;
+            return notFound();
         }
     }
 
+    private WebResourceResponse notFound() {
+        WebResourceResponse res = new WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                404,
+                "Not Found",
+                new HashMap<String, String>(),
+                new ByteArrayInputStream("404".getBytes())
+        );
+        return res;
+    }
+
+    /** Só abre externamente esquemas seguros; javascript:, file: e intent: ficam de fora. */
     private void openExternally(Uri uri) {
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        if (!(scheme.equals("http") || scheme.equals("https") || scheme.equals("mailto")
+                || scheme.equals("tel") || scheme.equals("sms") || scheme.equals("geo"))) {
+            return;
+        }
         try {
-            Intent i = new Intent(Intent.ACTION_VIEW, uri);
-            startActivity(i);
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (Exception ignored) {
         }
     }

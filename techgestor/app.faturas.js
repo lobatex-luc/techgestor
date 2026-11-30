@@ -33,8 +33,8 @@ function invoiceDoc(c, mk, data, number, status, sentAt) {
     ${parts}
     <div class="receipt-totals">
       <div class="rt-row"><span>Total de horas</span><strong>${hnum(data.hours)} h</strong></div>
-      <div class="rt-row"><span>Valor da hora</span><strong>${money(c.rate)}</strong></div>
-      <div class="rt-row"><span>Serviços</span><strong>${money(data.hours * c.rate)}</strong></div>
+      ${data.rate != null ? `<div class="rt-row"><span>Valor da hora</span><strong>${money(data.rate)}</strong></div>` : ''}
+      <div class="rt-row"><span>Serviços</span><strong>${money(data.hoursValue)}</strong></div>
       ${data.partsTotal ? `<div class="rt-row"><span>Peças e materiais</span><strong>${money(data.partsTotal)}</strong></div>` : ''}
       <div class="rt-row grand"><span>Total</span><span>${money(data.total)}</span></div>
     </div>
@@ -97,7 +97,7 @@ function invoicesView() {
           ${Array.from({ length: 28 }, (_, i) => i + 1).map(d => `<option value="${d}" ${Number(DB.settings.sendDay) === d ? 'selected' : ''}>dia ${d}</option>`).join('')}
         </select>
       </div>
-      <p class="hint" style="margin-top:8px">O TechGestor não envia e-mail sozinho: ele abre o seu aplicativo de e-mail com o comprovante pronto, e você confirma o envio.</p>
+      <p class="hint" style="margin-top:8px">O TechGestor não envia e-mail sozinho: ele abre o compartilhamento com o PDF pronto ou o seu app de e-mail com o texto no corpo.</p>
     </div>
 
     <div class="section-title"><h2>Histórico</h2><span class="badge">${history.length}</span></div>
@@ -135,18 +135,17 @@ function invoicePreviewView(clientId, mk) {
       <label class="field"><span>Número do comprovante (opcional)</span>
         <input class="input" id="invoiceNumber" value="${esc(number)}" placeholder="Ex.: 0045">
       </label>
-      <label class="checkline"><input type="checkbox" id="copyMe" ${S.copyToMe ? 'checked' : ''}> <span>Enviar uma cópia para ${esc(DB.settings.tech.email || 'meu e-mail')}</span></label>
-      ${c.email ? '' : '<p class="hint" style="margin-top:6px">Este cliente não tem e-mail cadastrado — você poderá escolher o destinatário no app de e-mail.</p>'}
+      <p class="hint" style="margin-top:8px">O envio abre o compartilhamento com o PDF e o texto pronto.${c.email ? ' Destinatário: ' + esc(c.email) + '.' : ' Este cliente não tem e-mail cadastrado — escolha o destinatário ao compartilhar.'}</p>
     </div>
     <div class="stack">
-      <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} Enviar por e-mail</button>
+      <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} Enviar comprovante</button>
       ${canSend ? '' : '<p class="hint center">Não há horas ou peças neste mês para enviar.</p>'}
       ${inv ? '' : `<button class="btn btn-soft" data-act="save-invoice" data-id="${c.id}" data-month="${mk}">Salvar como pendente</button>`}
       ${inv && inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
       ${inv ? `<button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante em texto</button>` : ''}
       ${inv ? `<button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>` : ''}
     </div>
-    <p class="hint center">Referência: ${monthLabel(mk)} · o envio abre seu app de e-mail com o texto pronto.</p>`;
+    <p class="hint center">Referência: ${monthLabel(mk)} · os valores ficam gravados no comprovante.</p>`;
   return shell({ title: 'Comprovante', subtitle: `${c.name} · ${monthShort(mk)}`, back: true }, content);
 }
 
@@ -155,12 +154,18 @@ function invoiceView(id) {
   if (!inv) return shell({ title: 'Comprovante', back: true }, emptyBox('Comprovante não encontrado', ''));
   const c = get.client(inv.clientId);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente removido', ''));
+  const hours = num(inv.hours);
+  const hoursValue = inv.hoursValue != null && inv.hoursValue !== 0
+    ? num(inv.hoursValue)
+    : num(inv.total) - num(inv.parts);
   const data = {
     items: inv.items || [],
     parts: inv.partItems || [],
-    hours: num(inv.hours),
+    hours,
+    hoursValue,
     partsTotal: num(inv.parts),
-    total: num(inv.total)
+    total: num(inv.total),
+    rate: inv.rate == null ? null : num(inv.rate)
   };
   const content = `
     ${invoiceDoc(c, inv.month, data, inv.number, inv.status, inv.sentAt)}
@@ -170,7 +175,7 @@ function invoiceView(id) {
       <div class="kv"><span>Último envio</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
     </div>
     <div class="stack">
-      <button class="btn btn-primary" data-act="open-mail" data-id="${inv.id}">${ico('mail')} Abrir app de e-mail</button>
+      <button class="btn btn-primary" data-act="open-mail" data-id="${inv.id}">${ico('mail')} Abrir comprovante em PDF</button>
       <button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante em texto</button>
       ${inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
       <button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>
@@ -185,8 +190,8 @@ function sentView(invoiceId) {
   const content = `
     <div class="sent">
       <div class="sent-ico">${ico('mail')}</div>
-      <h2>Abrimos seu e-mail</h2>
-      <p>O comprovante de ${monthLabel(inv.month)} foi preparado para ${esc(c && c.email ? c.email : 'o destinatário que você escolher')}. Confirme o envio no aplicativo de e-mail.</p>
+      <h2>Comprovante preparado</h2>
+      <p>O comprovante de ${monthLabel(inv.month)} foi montado com o PDF em ${esc(c && c.name ? c.name : 'nome do cliente')}. Escolha o aplicativo de e-mail e confirme o envio.</p>
     </div>
     <div class="card">
       <div class="kv"><span>Destinatário</span><strong>${esc(c && c.email ? c.email : '—')}</strong></div>
@@ -195,7 +200,7 @@ function sentView(invoiceId) {
       <div class="kv"><span>Referência</span><strong>nº ${esc(inv.number || '—')}</strong></div>
       <div class="kv"><span>Status</span><strong>${statusBadge(inv.status)}</strong></div>
     </div>
-    <div class="alert info">${ico('alert')}<div><strong>Se o e-mail não abriu</strong><span>Copie o comprovante em texto e cole na conversa ou no e-mail que preferir.</span></div></div>
+    <div class="alert info">${ico('alert')}<div><strong>Se o compartilhamento não abriu</strong><span>Copie o comprovante em texto e cole na conversa ou no e-mail que preferir.</span></div></div>
     <div class="stack">
       <button class="btn btn-primary btn-lg" data-act="tab" data-tab="faturas">Concluir</button>
       <button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante</button>
@@ -207,6 +212,12 @@ function sentView(invoiceId) {
 /* ---------------------- tela: ajustes ---------------------- */
 function configView() {
   const st = DB.settings;
+  const encrypted = !!st.vault;
+  const securityState = encrypted
+    ? 'PIN definido · senhas cifradas (PBKDF2 + AES-GCM)'
+    : st.pin
+      ? 'PIN antigo sem criptografia · será cifrado no próximo desbloqueio'
+      : 'Nenhum PIN definido';
   const content = `
     <div class="card">
       <div class="section-title"><h2>Aparência</h2></div>
@@ -258,22 +269,39 @@ function configView() {
 
     <div class="card">
       <div class="section-title"><h2>Segurança do cofre</h2></div>
-      <form class="form" data-form="pin" style="margin-top:10px">
-        <div class="formgrid">
-          ${field('Novo PIN', 'pin', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
-          ${field('Repetir PIN', 'pin2', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
-        </div>
-        <button class="btn btn-primary" type="submit">${ico('lock')} Atualizar PIN</button>
-      </form>
-      <p class="hint" style="margin-top:8px">A biometria é simulada: o botão da digital libera o cofre neste aparelho.</p>
+      <div class="setting-row">
+        <div class="sr-main"><strong>${encrypted ? 'Cofre cifrado' : (st.pin ? 'Cofre sem criptografia' : 'Cofre desativado')}</strong><span>${securityState}</span></div>
+      </div>
+      ${S.vault
+        ? `<form class="form" data-form="pin" style="margin-top:10px">
+            <div class="formgrid">
+              ${field('Novo PIN', 'pin', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
+              ${field('Repetir PIN', 'pin2', '', 'type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="••••"')}
+            </div>
+            <button class="btn btn-primary" type="submit">${ico('lock')} Atualizar PIN</button>
+          </form>
+          <p class="hint" style="margin-top:8px">Trocar o PIN recifra todas as senhas. A biometria não é usada: o cofre abre só com o PIN.</p>`
+        : `<p class="hint" style="margin-top:8px">Desbloqueie o cofre em <strong>Senhas</strong> para trocar o PIN. Anote o PIN: sem ele as senhas não podem ser lidas.</p>`}
+    </div>
+
+    <div class="card">
+      <div class="section-title"><h2>Backup</h2></div>
+      <p class="hint" style="margin-top:6px">Os dados vivem só neste aparelho. Gere um arquivo de backup e guarde fora dele; para restaurar, importe o mesmo arquivo.</p>
+      <div class="stack" style="margin-top:10px">
+        <button class="btn btn-primary" data-act="export-data">${ico('arrowUp')} Exportar backup (.json)</button>
+        <label class="btn btn-ghost" style="cursor:pointer">${ico('arrowDown')} Importar backup
+          <input id="importFile" type="file" accept="application/json,.json" hidden>
+        </label>
+      </div>
+      <p class="hint" style="margin-top:8px">No backup, as senhas do cofre seguem cifradas: para lê-las depois é preciso o mesmo PIN.</p>
     </div>
 
     <div class="card">
       <div class="section-title"><h2>Dados do aplicativo</h2></div>
-      <p class="hint" style="margin-top:6px">Tudo fica salvo somente neste aparelho. Apagar remove clientes, horas, estoque, senhas e comprovantes — não há como recuperar.</p>
+      <p class="hint" style="margin-top:6px">Apagar remove clientes, horas, estoque, senhas e comprovantes — não há como recuperar sem um backup.</p>
       <button class="btn btn-danger-ghost" data-act="wipe-data" style="margin-top:10px;width:100%">${ico('trash')} Apagar todos os dados</button>
     </div>
 
-    <p class="hint center">TechGestor · versão 2.0<br>Gestão de clientes, horas, estoque e senhas</p>`;
+    <p class="hint center">TechGestor · versão ${esc(APP_VERSION)}<br>Gestão de clientes, horas, estoque e senhas</p>`;
   return shell({ title: 'Ajustes', back: true }, content);
 }

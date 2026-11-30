@@ -1,7 +1,10 @@
 /* ---------------------- estado ---------------------- */
-const DB_VERSION = 2;
+const APP_VERSION = '2.0.3';
+const DB_VERSION = 3;
 const DB_KEY = 'techgestor.v2';
+const TIMER_KEY = 'techgestor.timer';
 const OLD_KEYS = ['techgestor.v1'];
+
 const S = {
   tab: 'inicio',
   stack: [{ name: 'inicio' }],
@@ -12,8 +15,10 @@ const S = {
   pin: '',
   shown: new Set(),
   listRender: null,
-  copyToMe: true,
-  batch: null
+  key: null,      // CryptoKey do cofre, só em memória
+  secrets: {},    // senhas decifradas, só em memória
+  saveError: false,
+  lastScreen: ''
 };
 
 function emptyDB() {
@@ -31,27 +36,112 @@ function emptyDB() {
       autoSend: false,
       sendDay: 5,
       nextInvoice: 1,
-      pin: '',
+      pin: '',      // legado: só existe até o cofre ser cifrado
+      vault: null,  // { v, iter, salt, check }
       tech: { name: '', doc: '', email: '', phone: '', rate: 0 },
       pay: { pix: '', bank: '' }
     }
   };
 }
 
+function str(v) {
+  return typeof v === 'string' ? v : (v == null ? '' : String(v));
+}
+
 function normalize(raw) {
-  const base = emptyDB();
-  if (!raw || typeof raw !== 'object') return base;
-  const db = Object.assign(base, raw);
-  db.settings = Object.assign(base.settings, raw.settings || {});
-  db.settings.tech = Object.assign(base.settings.tech, (raw.settings || {}).tech || {});
-  db.settings.pay = Object.assign(base.settings.pay, (raw.settings || {}).pay || {});
+  const db = emptyDB();
+  if (!raw || typeof raw !== 'object') return db;
+
   ['clients', 'items', 'entries', 'moves', 'creds', 'invoices'].forEach(k => {
-    if (!Array.isArray(db[k])) db[k] = [];
+    db[k] = Array.isArray(raw[k]) ? raw[k].filter(x => x && typeof x === 'object') : [];
   });
-  db.version = DB_VERSION;
+
+  const st = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+  db.settings = Object.assign(db.settings, st);
+  db.settings.tech = Object.assign(emptyDB().settings.tech, st.tech && typeof st.tech === 'object' ? st.tech : {});
+  db.settings.pay = Object.assign(emptyDB().settings.pay, st.pay && typeof st.pay === 'object' ? st.pay : {});
+  db.settings.pin = str(st.pin);
+  db.settings.vault = st.vault && typeof st.vault === 'object' && st.vault.salt ? st.vault : null;
+  db.settings.theme = st.theme === 'dark' ? 'dark' : 'light';
+  db.settings.autoSend = !!st.autoSend;
+  db.settings.sendDay = Math.min(28, Math.max(1, Number(st.sendDay) || 5));
+  db.settings.nextInvoice = Math.max(1, Number(st.nextInvoice) || 1);
   db.onboarded = !!raw.onboarded;
-  db.settings.sendDay = Math.min(28, Math.max(1, Number(db.settings.sendDay) || 5));
-  db.settings.nextInvoice = Math.max(1, Number(db.settings.nextInvoice) || 1);
+  db.version = DB_VERSION;
+
+  db.clients = db.clients.map(c => ({
+    id: str(c.id) || uid('cl'),
+    name: str(c.name),
+    email: str(c.email),
+    phone: str(c.phone),
+    doc: str(c.doc),
+    address: str(c.address),
+    notes: str(c.notes),
+    rate: num(c.rate)
+  }));
+
+  db.items = db.items.map(it => ({
+    id: str(it.id) || uid('it'),
+    name: str(it.name),
+    category: str(it.category) || 'Geral',
+    qty: Math.max(0, Math.round(num(it.qty))),
+    minQty: Math.max(0, Math.round(num(it.minQty))),
+    costPrice: num(it.costPrice),
+    salePrice: num(it.salePrice)
+  }));
+
+  db.entries = db.entries.map(e => ({
+    id: str(e.id) || uid('entry'),
+    clientId: str(e.clientId),
+    date: /^\d{4}-\d{2}-\d{2}/.test(str(e.date)) ? str(e.date).slice(0, 10) : todayISO(),
+    hours: num(e.hours),
+    rate: e.rate == null ? null : num(e.rate),
+    description: str(e.description),
+    source: e.source === 'timer' ? 'timer' : 'manual'
+  }));
+
+  db.moves = db.moves.map(m => ({
+    id: str(m.id) || uid('mv'),
+    itemId: str(m.itemId),
+    type: m.type === 'out' ? 'out' : 'in',
+    qty: Math.max(0, Math.round(num(m.qty))),
+    clientId: m.clientId ? str(m.clientId) : null,
+    date: /^\d{4}-\d{2}-\d{2}/.test(str(m.date)) ? str(m.date).slice(0, 10) : todayISO(),
+    note: str(m.note),
+    itemName: str(m.itemName),
+    salePrice: m.salePrice == null ? null : num(m.salePrice)
+  }));
+
+  db.creds = db.creds.map(p => ({
+    id: str(p.id) || uid('cr'),
+    clientId: str(p.clientId),
+    service: str(p.service),
+    username: str(p.username),
+    password: str(p.password),
+    enc: p.enc && typeof p.enc === 'object' ? p.enc : null,
+    url: str(p.url),
+    notes: str(p.notes)
+  }));
+
+  db.invoices = db.invoices.map(i => ({
+    id: str(i.id) || uid('inv'),
+    clientId: str(i.clientId),
+    month: /^\d{4}-\d{2}$/.test(str(i.month)) ? str(i.month) : curMonth(),
+    number: str(i.number),
+    status: ['pendente', 'enviado', 'pago'].indexOf(i.status) >= 0 ? i.status : 'pendente',
+    createdAt: str(i.createdAt),
+    sentAt: i.sentAt ? str(i.sentAt) : null,
+    items: Array.isArray(i.items) ? i.items : [],
+    partItems: Array.isArray(i.partItems) ? i.partItems : [],
+    hours: num(i.hours),
+    hoursValue: num(i.hoursValue),
+    rate: i.rate == null ? null : num(i.rate),
+    parts: num(i.parts),
+    total: num(i.total),
+    tech: i.tech && typeof i.tech === 'object' ? i.tech : null,
+    pay: i.pay && typeof i.pay === 'object' ? i.pay : null
+  }));
+
   return db;
 }
 
@@ -72,10 +162,40 @@ let DB = loadDB();
 function persist() {
   try {
     localStorage.setItem(DB_KEY, JSON.stringify(DB));
+    S.saveError = false;
   } catch (e) {
-    toast('Não foi possível salvar os dados neste aparelho.');
+    S.saveError = true;
+    toast('Não foi possível salvar neste aparelho. Libere espaço antes de continuar.');
   }
 }
+
+/* ---------------------- cronômetro persistido ---------------------- */
+function saveTimer() {
+  try {
+    if (S.timer) localStorage.setItem(TIMER_KEY, JSON.stringify(S.timer));
+    else localStorage.removeItem(TIMER_KEY);
+  } catch (e) {}
+}
+
+function loadTimer() {
+  try {
+    const raw = localStorage.getItem(TIMER_KEY);
+    if (!raw) return null;
+    const t = JSON.parse(raw);
+    if (!t || !t.clientId) return null;
+    return {
+      clientId: str(t.clientId),
+      desc: str(t.desc) || 'Serviço técnico',
+      acc: Math.max(0, Number(t.acc) || 0),
+      startedAt: Number(t.startedAt) || Date.now(),
+      running: !!t.running
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+S.timer = loadTimer();
 
 /* ---------------------- utilidades ---------------------- */
 const appEl = document.getElementById('app');
@@ -188,6 +308,15 @@ function copyText(text, label) {
   }
 }
 
+/* Só http(s) vira link clicável: evita javascript:, file: e intent: */
+function safeUrl(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(s)) return 'https://' + s;
+  return '';
+}
+
 /* ---------------------- consultas ---------------------- */
 const get = {
   client: id => DB.clients.find(c => c.id === id),
@@ -195,19 +324,41 @@ const get = {
   cred: id => DB.creds.find(p => p.id === id),
   invoice: id => DB.invoices.find(i => i.id === id)
 };
+
+/* Valor/hora do cliente, usado apenas quando o lançamento não tem um gravado. */
+function rateOf(clientId) {
+  const c = get.client(clientId);
+  return c ? num(c.rate) : 0;
+}
+function entryRate(e) {
+  return e.rate == null ? rateOf(e.clientId) : num(e.rate);
+}
 function hoursOf(clientId, mk) {
   return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), e => e.hours);
 }
+/* Valor das horas com o preço congelado no dia do lançamento. */
+function hoursValueOf(clientId, mk) {
+  return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), e => num(e.hours) * entryRate(e));
+}
+function movePrice(m) {
+  if (m.salePrice != null) return num(m.salePrice);
+  const it = get.item(m.itemId);
+  return it ? num(it.salePrice) : 0;
+}
+function moveName(m) {
+  if (m.itemName) return m.itemName;
+  const it = get.item(m.itemId);
+  return it ? it.name : 'Item removido';
+}
 function partsOf(clientId, mk) {
-  return sum(DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk), m => {
-    const it = get.item(m.itemId);
-    return it ? it.salePrice * m.qty : 0;
-  });
+  return sum(
+    DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk),
+    m => movePrice(m) * num(m.qty)
+  );
 }
 function totalFor(clientId, mk) {
-  const c = get.client(clientId);
-  if (!c) return 0;
-  return hoursOf(clientId, mk) * num(c.rate) + partsOf(clientId, mk);
+  if (!get.client(clientId)) return 0;
+  return hoursValueOf(clientId, mk) + partsOf(clientId, mk);
 }
 function timerElapsed() {
   if (!S.timer) return 0;
@@ -225,30 +376,50 @@ function peekNumber() {
 }
 
 /* ---------------------- comprovantes ---------------------- */
+/* Fonte única dos dados do comprovante, com preços congelados. */
+function invoiceData(c, mk) {
+  const items = DB.entries
+    .filter(e => e.clientId === c.id && e.date.slice(0, 7) === mk)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map(e => {
+      const rate = entryRate(e);
+      return {
+        desc: e.description || 'Serviço técnico',
+        date: e.date,
+        hours: num(e.hours),
+        rate,
+        value: num(e.hours) * rate
+      };
+    });
+  const parts = DB.moves
+    .filter(m => m.type === 'out' && m.clientId === c.id && m.date.slice(0, 7) === mk)
+    .map(m => ({
+      name: moveName(m),
+      qty: m.qty,
+      date: m.date,
+      value: movePrice(m) * num(m.qty)
+    }));
+  const hours = sum(items, i => i.hours);
+  const hoursValue = sum(items, i => i.value);
+  const partsTotal = sum(parts, p => p.value);
+  const rates = Array.from(new Set(items.map(i => i.rate.toFixed(2))));
+  return {
+    items,
+    parts,
+    hours,
+    hoursValue,
+    partsTotal,
+    total: hoursValue + partsTotal,
+    rate: rates.length === 1 ? num(rates[0]) : null
+  };
+}
+
 function buildInvoice(clientId, mk, opts) {
   const o = opts || {};
   const c = get.client(clientId);
   if (!c) return null;
   let inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
-  const items = DB.entries
-    .filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk)
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .map(e => ({
-      desc: e.description || 'Serviço técnico',
-      date: e.date,
-      hours: num(e.hours),
-      rate: num(c.rate),
-      value: num(e.hours) * num(c.rate)
-    }));
-  const partItems = DB.moves
-    .filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk)
-    .map(m => {
-      const it = get.item(m.itemId);
-      return { name: it ? it.name : 'Item removido', qty: m.qty, date: m.date, value: it ? it.salePrice * m.qty : 0 };
-    });
-  const hours = sum(items, i => i.hours);
-  const parts = sum(partItems, p => p.value);
-  const total = hours * num(c.rate) + parts;
+  const data = invoiceData(c, mk);
   const now = new Date().toISOString();
 
   if (!inv) {
@@ -270,37 +441,23 @@ function buildInvoice(clientId, mk, opts) {
       inv.status = inv.status === 'pago' ? 'pago' : 'enviado';
     }
   }
-  inv.items = items;
-  inv.partItems = partItems;
-  inv.hours = hours;
-  inv.rate = num(c.rate);
-  inv.parts = parts;
-  inv.total = total;
+  inv.items = data.items;
+  inv.partItems = data.parts;
+  inv.hours = data.hours;
+  inv.hoursValue = data.hoursValue;
+  inv.rate = data.rate;
+  inv.parts = data.partsTotal;
+  inv.total = data.total;
   inv.tech = Object.assign({}, DB.settings.tech);
   inv.pay = Object.assign({}, DB.settings.pay);
   return inv;
 }
 
-function invoiceData(c, mk) {
-  const items = DB.entries
-    .filter(e => e.clientId === c.id && e.date.slice(0, 7) === mk)
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .map(e => ({
-      desc: e.description || 'Serviço técnico',
-      date: e.date,
-      hours: num(e.hours),
-      rate: num(c.rate),
-      value: num(e.hours) * num(c.rate)
-    }));
-  const parts = DB.moves
-    .filter(m => m.type === 'out' && m.clientId === c.id && m.date.slice(0, 7) === mk)
-    .map(m => {
-      const it = get.item(m.itemId);
-      return { name: it ? it.name : 'Item removido', qty: m.qty, date: m.date, value: it ? it.salePrice * m.qty : 0 };
-    });
-  const hours = sum(items, i => i.hours);
-  const partsTotal = sum(parts, p => p.value);
-  return { items, parts, hours, partsTotal, total: hours * num(c.rate) + partsTotal };
+/* Valor das horas de um comprovante já gravado, com fallback para
+   comprovantes antigos que não guardavam hoursValue. */
+function invoiceHoursValue(inv) {
+  if (inv && inv.hoursValue != null && num(inv.hoursValue) !== 0) return num(inv.hoursValue);
+  return num(inv ? inv.total : 0) - num(inv ? inv.parts : 0);
 }
 
 function receiptText(inv) {
@@ -334,7 +491,8 @@ function receiptText(inv) {
   }
   lines.push('');
   lines.push('Horas: ' + hnum(inv.hours) + ' h');
-  lines.push('Valor da hora: ' + money(inv.rate));
+  if (inv.rate != null) lines.push('Valor da hora: ' + money(inv.rate));
+  lines.push('Serviços: ' + money(invoiceHoursValue(inv)));
   if (num(inv.parts)) lines.push('Peças: ' + money(inv.parts));
   lines.push('TOTAL: ' + money(inv.total));
   lines.push('');
@@ -351,18 +509,22 @@ function mailtoFor(inv, withCopy) {
   const to = c && c.email ? c.email : '';
   const subject = 'Comprovante de serviços — ' + monthLabel(inv.month) + (tech.name ? ' · ' + tech.name : '');
   const body = receiptText(inv);
-  const parts = ['subject=' + encodeURIComponent(subject), 'body=' + encodeURIComponent(body)];
-  if (withCopy && tech.email) parts.push('cc=' + encodeURIComponent(tech.email));
-  return 'mailto:' + encodeURIComponent(to) + '?' + parts.join('&');
+  const qs = ['subject=' + encodeURIComponent(subject), 'body=' + encodeURIComponent(body)];
+  if (withCopy && tech.email) qs.push('cc=' + encodeURIComponent(tech.email));
+  return 'mailto:' + encodeURIComponent(to) + '?' + qs.join('&');
 }
 
-function openMail(inv, withCopy) {
-  const url = mailtoFor(inv, withCopy);
+/* Abre o aplicativo de e-mail. app.envio.js troca por openMail, que
+   tenta primeiro o PDF; o fallback dele chama esta função, sem recursão. */
+function openMailto(inv, withCopy) {
   try {
-    window.location.href = url;
+    window.location.href = mailtoFor(inv, withCopy);
   } catch (e) {
     toast('Não foi possível abrir o aplicativo de e-mail.');
   }
+}
+function openMail(inv, withCopy) {
+  openMailto(inv, withCopy);
 }
 
 /* ---------------------- blocos de interface ---------------------- */
@@ -410,9 +572,12 @@ const NAV = [
 function shell(opts, content) {
   const o = opts || {};
   const nav = o.noNav ? '' : `<nav class="nav">
-      ${NAV.map(([key, label, icon]) => `<button class="${S.tab === key ? 'on' : ''}" data-act="tab" data-tab="${key}">
-        ${ico(icon)}<span>${label}</span></button>`).join('')}
+      ${NAV.map(([key, label, icon]) => `<button class="${S.tab === key ? 'on' : ''}" aria-current="${S.tab === key ? 'page' : 'false'}" data-act="tab" data-tab="${key}">
+        ${ico(icon)}<span>${esc(label)}</span></button>`).join('')}
     </nav>`;
+  const saveWarn = S.saveError
+    ? `<div class="alert danger">${ico('alert')}<div><strong>Nada está sendo salvo</strong><span>O armazenamento deste aparelho está cheio ou bloqueado. Libere espaço; o que você fizer agora pode ser perdido.</span></div></div>`
+    : '';
   return `<div class="screen">
     <header class="topbar">
       ${o.back ? `<button class="iconbtn" data-act="back" aria-label="Voltar">${ico('back')}</button>` : ''}
@@ -422,7 +587,7 @@ function shell(opts, content) {
       </div>
       <div class="topbar-actions">${o.actions || ''}</div>
     </header>
-    <main class="content">${content}</main>
+    <main class="content">${saveWarn}${content}</main>
     ${nav}
   </div>`;
 }

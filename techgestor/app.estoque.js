@@ -93,6 +93,10 @@ function itemView(id) {
 
 function itemFormView(id) {
   const it = id ? get.item(id) : null;
+  const qtyBlock = it
+    ? `<label class="field"><span>Quantidade em estoque</span><input class="input" value="${it.qty}" readonly></label>
+       <p class="hint">A quantidade só muda por entrada/saída, para o histórico ficar correto.</p>`
+    : field('Quantidade', 'qty', '', 'type="number" min="0" step="1" inputmode="numeric" required');
   const content = `
     <form class="form" data-form="item" data-id="${it ? it.id : ''}">
       ${field('Nome do item', 'name', it ? it.name : '', 'required placeholder="Ex.: SSD Kingston A400 480GB"')}
@@ -101,7 +105,7 @@ function itemFormView(id) {
         <option value="Componentes"></option><option value="Armazenamento"></option><option value="Cabos"></option><option value="Insumos"></option><option value="Periféricos"></option>
       </datalist>
       <div class="formgrid">
-        ${field('Quantidade', 'qty', it ? it.qty : '', 'type="number" min="0" step="1" inputmode="numeric" required')}
+        ${qtyBlock}
         ${field('Estoque mínimo', 'minQty', it ? it.minQty : '1', 'type="number" min="0" step="1" inputmode="numeric" required')}
       </div>
       <div class="formgrid">
@@ -111,6 +115,7 @@ function itemFormView(id) {
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${it ? 'Salvar alterações' : 'Cadastrar item'}</button>
       </div>
+      ${it ? '<p class="hint center">O preço de venda novo vale para as próximas saídas; as já lançadas guardam o preço da época.</p>' : ''}
     </form>`;
   return shell({ title: it ? 'Editar item' : 'Novo item', back: true }, content);
 }

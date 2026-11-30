@@ -32,9 +32,19 @@ function render() {
   document.documentElement.dataset.theme = DB.settings.theme === 'dark' ? 'dark' : 'light';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', DB.settings.theme === 'dark' ? '#0b1220' : '#f4f6fb');
+  const sc = currentScreen();
+  const key = JSON.stringify(sc);
   S.listRender = null;
-  appEl.innerHTML = view(currentScreen());
-  window.scrollTo(0, 0);
+  appEl.innerHTML = view(sc);
+  if (key !== S.lastScreen) {
+    S.lastScreen = key;
+    window.scrollTo(0, 0);
+    const title = appEl.querySelector('.topbar h1');
+    if (title) {
+      title.setAttribute('tabindex', '-1');
+      try { title.focus({ preventScroll: true }); } catch (e) { title.focus(); }
+    }
+  }
 }
 
 function go(tab) {
@@ -62,12 +72,14 @@ function startTimer(clientId) {
   }
   const acc = S.timer && S.timer.clientId === clientId ? S.timer.acc : 0;
   S.timer = { clientId, desc, acc, startedAt: Date.now(), running: true };
+  saveTimer();
   render();
 }
 function pauseTimer() {
   if (!S.timer || !S.timer.running) return;
   S.timer.acc += Date.now() - S.timer.startedAt;
   S.timer.running = false;
+  saveTimer();
   render();
 }
 function stopTimer(clientId) {
@@ -86,14 +98,109 @@ function stopTimer(clientId) {
     clientId,
     date: todayISO(),
     hours,
+    rate: rateOf(clientId),
     description: S.timer.desc || 'Serviço técnico',
     source: 'timer'
   });
   S.timer = null;
+  saveTimer();
   persist();
   render();
   const c = get.client(clientId);
   toast(`${hnum(hours)} h lançadas${c ? ' para ' + c.name : ''}.`);
+}
+
+/* ---------------------- cofre ---------------------- */
+async function tryUnlock(pin) {
+  let ok = false;
+  try {
+    ok = await unlockVault(pin);
+  } catch (e) {
+    ok = false;
+  }
+  if (ok) {
+    S.vault = true;
+    render();
+    toast('Cofre desbloqueado.');
+  } else {
+    S.vault = false;
+    S.key = null;
+    S.secrets = {};
+    render();
+    toast('PIN incorreto. Tente novamente.');
+  }
+}
+
+/* ---------------------- backup ---------------------- */
+function exportData() {
+  let json;
+  try {
+    json = JSON.stringify({
+      app: 'TechGestor',
+      version: APP_VERSION,
+      exportedAt: new Date().toISOString(),
+      data: DB
+    }, null, 2);
+  } catch (e) {
+    toast('Não foi possível gerar o backup.');
+    return;
+  }
+  const name = 'techgestor-backup-' + todayISO() + '.json';
+  const bridge = window.AndroidShare;
+  if (bridge && typeof bridge.shareFile === 'function' && cryptoAvailable()) {
+    try {
+      const res = bridge.shareFile(bytesToB64(new TextEncoder().encode(json)), name, 'application/json', 'Backup do TechGestor', 'Backup dos dados do TechGestor.');
+      if (res === 'ok') {
+        toast('Escolha onde salvar o backup.');
+        return;
+      }
+    } catch (e) {}
+  }
+  try {
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 6000);
+    toast('Backup gerado. Guarde o arquivo em local seguro.');
+  } catch (e) {
+    toast('Não foi possível gerar o backup.');
+  }
+}
+
+async function importData(file) {
+  if (!file) return;
+  let raw;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    raw = parsed && parsed.data ? parsed.data : parsed;
+    if (!raw || typeof raw !== 'object') throw new Error('formato');
+  } catch (e) {
+    toast('Arquivo inválido. Use um backup gerado pelo TechGestor.');
+    return;
+  }
+  if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado.')) return;
+  DB = normalize(raw);
+  S.key = null;
+  S.secrets = {};
+  S.vault = false;
+  S.pin = '';
+  S.shown.clear();
+  S.timer = null;
+  saveTimer();
+  S.q = {};
+  S.month = curMonth();
+  S.stack = [{ name: 'inicio' }];
+  S.tab = 'inicio';
+  persist();
+  render();
+  toast('Backup restaurado. Desbloqueie o cofre com o PIN do backup.');
 }
 
 /* ---------------------- ações ---------------------- */
@@ -145,7 +252,7 @@ document.addEventListener('click', ev => {
       DB.creds = DB.creds.filter(x => x.clientId !== id);
       DB.invoices = DB.invoices.filter(x => x.clientId !== id);
       DB.moves.forEach(m => { if (m.clientId === id) m.clientId = null; });
-      if (S.timer && S.timer.clientId === id) S.timer = null;
+      if (S.timer && S.timer.clientId === id) { S.timer = null; saveTimer(); }
       persist();
       backTo('clientes');
       toast('Cliente excluído.');
@@ -195,23 +302,16 @@ document.addEventListener('click', ev => {
       push({ name: 'mov', id, type: btn.dataset.type });
       break;
     case 'pin-key': {
-      if (!DB.settings.pin) {
-        toast('Defina um PIN em Ajustes para usar o cofre.');
+      if (!vaultConfigured()) {
+        toast('Defina um PIN em Ajustes → Segurança do cofre.');
         break;
       }
       if (S.pin.length >= 4) break;
       S.pin += btn.dataset.k;
       if (S.pin.length === 4) {
-        if (S.pin === DB.settings.pin) {
-          S.vault = true;
-          S.pin = '';
-          render();
-          toast('Cofre desbloqueado.');
-        } else {
-          S.pin = '';
-          render();
-          toast('PIN incorreto. Tente novamente.');
-        }
+        const pin = S.pin;
+        S.pin = '';
+        tryUnlock(pin);
       } else {
         render();
       }
@@ -221,15 +321,8 @@ document.addEventListener('click', ev => {
       S.pin = S.pin.slice(0, -1);
       render();
       break;
-    case 'bio':
-      S.vault = true;
-      render();
-      toast('Biometria reconhecida (simulação).');
-      break;
     case 'lock':
-      S.vault = false;
-      S.pin = '';
-      S.shown.clear();
+      lockVault();
       render();
       break;
     case 'new-cred':
@@ -245,6 +338,7 @@ document.addEventListener('click', ev => {
       const p = get.cred(id);
       if (!p || !confirm(`Excluir a credencial "${p.service}"?`)) break;
       DB.creds = DB.creds.filter(x => x.id !== id);
+      delete S.secrets[id];
       persist();
       backTo('senhas');
       toast('Credencial excluída.');
@@ -256,7 +350,7 @@ document.addEventListener('click', ev => {
       break;
     case 'copy-pass': {
       const p = get.cred(id);
-      if (p) copyText(p.password, 'Senha');
+      if (p) copyText(secretOf(p), 'Senha');
       break;
     }
     case 'copy-text':
@@ -288,14 +382,12 @@ document.addEventListener('click', ev => {
       const inv = buildInvoice(id, btn.dataset.month, { number });
       persist();
       render();
-      toast(`Comprovante ${inv.number} salvo como pendente.`);
+      if (inv) toast(`Comprovante ${inv.number} salvo como pendente.`);
       break;
     }
     case 'send-invoice': {
       const numberEl = document.getElementById('invoiceNumber');
-      const copyEl = document.getElementById('copyMe');
       const number = numberEl && numberEl.value.trim();
-      const copy = copyEl ? copyEl.checked : true;
       const c = get.client(id);
       const mk = btn.dataset.month;
       if (!c) break;
@@ -305,14 +397,14 @@ document.addEventListener('click', ev => {
       }
       const inv = buildInvoice(id, mk, { number, send: true });
       persist();
-      openMail(inv, copy);
+      openMail(inv, false);
       push({ name: 'enviada', invoiceId: inv.id });
       break;
     }
     case 'open-mail': {
       const inv = get.invoice(id);
       if (inv) {
-        openMail(inv, S.copyToMe);
+        openMail(inv, false);
         toast('Abrindo seu aplicativo de e-mail.');
       }
       break;
@@ -361,15 +453,17 @@ document.addEventListener('click', ev => {
       render();
       toast(DB.settings.autoSend ? 'Lembrete de envio ativado.' : 'Lembrete de envio desativado.');
       break;
+    case 'export-data':
+      exportData();
+      break;
     case 'wipe-data':
       if (!confirm('Apagar TODOS os dados deste aplicativo? Não há como recuperar.')) break;
       if (!confirm('Tem certeza? Clientes, horas, estoque, senhas e comprovantes serão apagados.')) break;
       DB = emptyDB();
       persist();
       S.timer = null;
-      S.vault = false;
-      S.pin = '';
-      S.batch = null;
+      saveTimer();
+      lockVault();
       S.q = {};
       S.month = curMonth();
       S.stack = [{ name: 'inicio' }];
@@ -395,8 +489,10 @@ document.addEventListener('change', ev => {
     S.q.invClient = el.value;
     render();
   }
-  if (el.id === 'copyMe') {
-    S.copyToMe = el.checked;
+  if (el.id === 'importFile') {
+    const file = el.files && el.files[0];
+    el.value = '';
+    importData(file);
   }
 });
 
@@ -409,7 +505,7 @@ document.addEventListener('input', ev => {
   }
 });
 
-document.addEventListener('submit', ev => {
+document.addEventListener('submit', async ev => {
   const form = ev.target.closest('form[data-form]');
   if (!form) return;
   ev.preventDefault();
@@ -433,8 +529,20 @@ document.addEventListener('submit', ev => {
       phone: text(data.phone),
       rate: num(data.rate)
     };
-    DB.settings.pin = pin;
     DB.onboarded = true;
+    if (cryptoAvailable()) {
+      try {
+        const made = await createVault(pin);
+        DB.settings.vault = made.meta;
+        DB.settings.pin = '';
+        S.key = made.key;
+        S.secrets = {};
+      } catch (e) {
+        DB.settings.pin = pin;
+      }
+    } else {
+      DB.settings.pin = pin;
+    }
     persist();
     S.stack = [{ name: 'inicio' }];
     S.tab = 'inicio';
@@ -478,6 +586,7 @@ document.addEventListener('submit', ev => {
       clientId: id,
       date: text(data.date) || todayISO(),
       hours,
+      rate: rateOf(id),
       description: text(data.description) || 'Serviço técnico',
       source: 'manual'
     });
@@ -494,7 +603,6 @@ document.addEventListener('submit', ev => {
     const payload = {
       name,
       category: text(data.category) || 'Geral',
-      qty: Math.max(0, Math.round(num(data.qty))),
       costPrice: num(data.costPrice),
       salePrice: num(data.salePrice),
       minQty: Math.max(0, Math.round(num(data.minQty)))
@@ -503,6 +611,7 @@ document.addEventListener('submit', ev => {
       const it = get.item(id);
       if (it) Object.assign(it, payload);
     } else {
+      payload.qty = Math.max(0, Math.round(num(data.qty)));
       DB.items.push(Object.assign({ id: uid('it') }, payload));
     }
     persist();
@@ -526,7 +635,9 @@ document.addEventListener('submit', ev => {
       qty,
       clientId: type === 'out' ? (text(data.clientId) || null) : null,
       date: text(data.date) || todayISO(),
-      note: text(data.note)
+      note: text(data.note),
+      itemName: it.name,
+      salePrice: num(it.salePrice)
     });
     persist();
     S.stack.pop();
@@ -539,19 +650,29 @@ document.addEventListener('submit', ev => {
     const service = text(data.service);
     if (!service) return toast('Informe o serviço.');
     if (!DB.clients.length) return toast('Cadastre um cliente antes de guardar senhas.');
+    const plain = text(data.password);
     const payload = {
       clientId: text(data.clientId) || (DB.clients[0] ? DB.clients[0].id : ''),
       service,
       username: text(data.username),
-      password: text(data.password),
       url: text(data.url),
       notes: text(data.notes)
     };
-    if (id) {
-      const p = get.cred(id);
-      if (p) Object.assign(p, payload);
-    } else {
-      DB.creds.push(Object.assign({ id: uid('cr') }, payload));
+    try {
+      if (id) {
+        const p = get.cred(id);
+        if (p) {
+          Object.assign(p, payload);
+          await storePassword(p, plain);
+        }
+      } else {
+        const cred = Object.assign({ id: uid('cr'), password: '', enc: null }, payload);
+        await storePassword(cred, plain);
+        DB.creds.push(cred);
+      }
+    } catch (e) {
+      toast('Não foi possível proteger a senha neste aparelho.');
+      return;
     }
     persist();
     S.stack.pop();
@@ -588,10 +709,23 @@ document.addEventListener('submit', ev => {
     const pin = text(data.pin);
     if (!/^\d{4}$/.test(pin)) return toast('O PIN precisa ter 4 dígitos.');
     if (pin !== text(data.pin2)) return toast('Os PINs não conferem.');
-    DB.settings.pin = pin;
+    if (!S.vault) return toast('Desbloqueie o cofre na aba Senhas antes de trocar o PIN.');
+    if (!cryptoAvailable()) {
+      DB.settings.pin = pin;
+      persist();
+      render();
+      toast('PIN atualizado (sem criptografia neste aparelho).');
+      return;
+    }
+    try {
+      await setVaultPin(pin);
+    } catch (e) {
+      toast('Não foi possível atualizar o PIN.');
+      return;
+    }
     persist();
     render();
-    toast('PIN atualizado.');
+    toast('PIN atualizado e senhas recifradas.');
   }
 });
 

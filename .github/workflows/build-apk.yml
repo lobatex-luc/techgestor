@@ -22,6 +22,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Ler a versão
+        id: version
+        run: |
+          set -e
+          echo "name=$(sed -n '1p' VERSION | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+          echo "code=$(sed -n '2p' VERSION | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Verificar sintaxe dos scripts
+        run: |
+          set -e
+          for f in techgestor/*.js; do
+            node --check "$f"
+          done
+          echo "scripts ok"
+
       - name: Instalar Android SDK 34
         run: |
           set -e
@@ -33,6 +48,11 @@ jobs:
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Compilar o APK
+        env:
+          TECHGESTOR_KEYSTORE_B64: ${{ secrets.TECHGESTOR_KEYSTORE_B64 }}
+          TECHGESTOR_KEYSTORE_PASSWORD: ${{ secrets.TECHGESTOR_KEYSTORE_PASSWORD }}
+          TECHGESTOR_KEY_ALIAS: ${{ secrets.TECHGESTOR_KEY_ALIAS }}
+          TECHGESTOR_KEY_PASSWORD: ${{ secrets.TECHGESTOR_KEY_PASSWORD }}
         run: |
           set -e
           chmod +x apk/build-apk.sh
@@ -41,16 +61,19 @@ jobs:
       - name: Guardar o APK como artefato
         uses: actions/upload-artifact@v4
         with:
-          name: TechGestor-apk
-          path: TechGestor-2.0.3.apk
+          name: TechGestor-${{ steps.version.outputs.name }}
+          path: TechGestor-${{ steps.version.outputs.name }}.apk
 
       - name: Anexar o APK à release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: TechGestor-2.0.3.apk
+          files: TechGestor-${{ steps.version.outputs.name }}.apk
           body: |
             APK oficial do TechGestor (Android 7+).
-            Baixe o `TechGestor-2.0.3.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
+            Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
             No primeiro uso o app pede seus dados e o PIN do cofre.
-            Novidades desta versão: o envio do comprovante agora gera também o PDF e o anexa ao e-mail (texto no corpo + arquivo); a barra inferior ficou fixa e acompanha o teclado; o cabeçalho voltou ao formato das versões de teste, com o botão de tema e a engrenagem de Ajustes no lado direito.
+
+            Esta versão também corrige: cofre de senhas cifrado com o PIN (PBKDF2 + AES-GCM),
+            valores/hora e preços de peças congelados em cada lançamento, cronômetro que sobrevive
+            ao fechamento do app, backup/importação em JSON e cópia de e-mail sem laço infinito.

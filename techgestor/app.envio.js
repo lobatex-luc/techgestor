@@ -3,10 +3,11 @@
    Carregado depois de app.acoes.js
    ============================================================ */
 
-/* Ao abrir o e-mail do comprovante, gera o PDF e compartilha o arquivo
-   junto com o texto: o aplicativo de e-mail já abre com o anexo pronto. */
-openMail = function (inv, withCopy) {
-  sendReceiptWithPdf(inv, withCopy);
+/* Ao abrir o comprovante, gera o PDF e compartilha o arquivo junto com o
+   texto: no APK o app já abre com o anexo pronto. O fallback do PDF usa
+   openMailto (app.js), então não há recursão. */
+openMail = function (inv) {
+  sendReceiptWithPdf(inv);
 };
 
 /* ---- barra inferior: fixa no rodapé, sobe só o necessário com o teclado ---- */

@@ -46,6 +46,7 @@
   margin-left: auto;
 }
 .topbar .iconbtn { flex: 0 0 auto; }
+.topbar h1:focus { outline: none; }
 
 /* ---------------- barra inferior: sempre fixa, sobe só com o teclado ---------------- */
 .nav {

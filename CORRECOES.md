@@ -1,0 +1,83 @@
+# Correções aplicadas
+
+Branch `correcoes`, sobre o commit `3460135`. Nenhuma alteração de layout ou de
+fluxo de telas; o objetivo foi corrigir os defeitos encontrados na revisão.
+
+## Segurança
+
+- **Cofre cifrado.** O PIN não é mais guardado. `app.cripto.js` deriva uma chave
+  com PBKDF2-SHA256 (150 mil iterações, salt de 16 bytes) e cifra cada senha com
+  AES-GCM. O banco guarda só `salt`, o verificador e os blocos cifrados; as senhas
+  em claro existem apenas em memória, enquanto o cofre está aberto.
+  Cofres antigos (PIN + senhas em texto puro) são migrados no primeiro desbloqueio.
+- **Biometria falsa removida.** O botão da digital abria o cofre sem verificar
+  nada; saiu da tela e do controlador.
+- **Trocar o PIN recifra tudo** com chave e salt novos. Só é possível com o cofre
+  desbloqueado.
+- `android:allowBackup="false"` e `fullBackupContent="false"`: os dados (e o
+  cofre) deixam de ir para o backup do Google.
+- Permissão `INTERNET` removida: o app só carrega assets locais.
+- CSP no `index.html` (`script-src 'self'`, `connect-src 'none'`, sem `object`).
+- URLs de credencial passam por `safeUrl()` (só `http`/`https`) antes de virar link;
+  a casca Android só abre `http`, `https`, `mailto`, `tel`, `sms` e `geo`.
+- `shouldInterceptRequest` devolve 404 explícito e rejeita `..` no caminho.
+- Campo de senha virou `type="password"` (antes aparecia em texto puro ao editar).
+- Gerador de senha usa amostragem sem viés de módulo.
+
+## Correção de dinheiro
+
+- **Valor/hora congelado por lançamento.** `entries` gravam `rate`; reajustar o
+  cliente não reescreve meses anteriores. `invoiceData()` é a fonte única (antes
+  `buildInvoice` e `invoiceData` eram duplicatas) e o comprovante mostra o valor
+  da hora só quando ele é uniforme no mês.
+- **Preço de peça congelado.** Cada saída grava `itemName` e `salePrice`; excluir
+  ou reprecificar o item não altera comprovantes antigos.
+- Editar um item não permite mais mudar a quantidade: estoque só muda por
+  entrada/saída, preservando o histórico.
+
+## Bugs
+
+- **Fim da recursão infinita no envio.** `openMail` era reatribuído para
+  `sendReceiptWithPdf`, que chamava `openMail` de novo no fallback. Agora o
+  fallback chama `openMailto`.
+- **Checkbox "enviar cópia" removido**: o `cc` nunca era aplicado no caminho real
+  (PDF + compartilhamento), então a opção não fazia nada.
+- **Cronômetro persistido** em `localStorage`: fechar o app não perde mais o tempo
+  medido; o contador continua de onde parou.
+- `normalize()` valida todos os registros (datas, números, arrays, tipos), então
+  um dado antigo incompleto não quebra mais `date.slice()`.
+- Quando o `localStorage` está cheio, o app mostra um aviso fixo em todas as telas
+  em vez de fingir que salvou.
+- `pdfWrap` quebra palavras maiores que a linha (URL longa não vaza da página).
+
+## Backup
+
+- **Exportar backup (.json)** e **Importar backup** em Ajustes. No APK o arquivo
+  sai pelo compartilhamento (nova ponte `AndroidShare.shareFile`), no navegador é
+  baixado. Senhas seguem cifradas no arquivo.
+
+## Build e release
+
+- `VERSION` como fonte única de nome e `versionCode`; `build-apk.sh` e o workflow
+  leem dele (antes o número estava repetido em três lugares).
+- Assinatura por keystore de release via secrets (`TECHGESTOR_KEYSTORE_B64` etc.).
+  Sem eles o script avisa que está assinando com debug — causa de "app não
+  instalado" ao atualizar.
+- CI roda `node --check` em todos os scripts antes de compilar.
+
+## Acessibilidade / UX
+
+- `aria-current` no item ativo da barra inferior.
+- Foco vai para o título ao trocar de tela (leitores de tela anunciam a troca).
+- Textos que prometiam e-mail agora falam em compartilhamento/PDF, que é o que
+  acontece de fato.
+- Versão exibida vem de `APP_VERSION` (antes dizia "2.0" com release 2.0.3).
+- Campo "Valor/hora" somente leitura e inútil no formulário de horas removido.
+
+## O que ficou de fora
+
+- Biometria real (BiometricPrompt + Keystore) — exige mudança maior na casca.
+- Exportar/imprimir o comprovante como imagem, relatórios mensais, status
+  "vencido"/pagamento parcial.
+- Testes automatizados e lint (só `node --check` no CI).
+- Cifragem em aparelhos sem `crypto.subtle`: o app avisa e mantém o modo antigo.

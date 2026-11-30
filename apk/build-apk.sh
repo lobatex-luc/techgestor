@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Compila o APK do TechGestor (WebView) sem Gradle: aapt2 + javac + d8 + apksigner.
 # Requisitos: JAVA_HOME com JDK 17 e Android SDK com platforms;android-34 e build-tools;34.0.0.
+#
+# Versão: lida de VERSION (linha 1 = nome, linha 2 = versionCode).
+# Assinatura: use um keystore de release (obrigatório para atualizar sem desinstalar):
+#   TECHGESTOR_KEYSTORE_B64=... TECHGESTOR_KEYSTORE_PASSWORD=... \
+#   TECHGESTOR_KEY_ALIAS=... TECHGESTOR_KEY_PASSWORD=... bash apk/build-apk.sh
+# Sem essas variáveis o build cai no keystore de debug e o APK não instala por cima
+# de uma versão assinada com a chave de release.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -10,11 +17,18 @@ PLATFORM="$SDK/platforms/android-34/android.jar"
 JAVA_HOME="${JAVA_HOME:-/tmp/android/jdk-17.0.21.1+2}"
 PATH="$JAVA_HOME/bin:$PATH"
 
+VERSION_FILE="$ROOT/../VERSION"
+VERSION_NAME="$(sed -n '1p' "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
+VERSION_CODE="$(sed -n '2p' "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
+VERSION_NAME="${VERSION_NAME:-2.0.3}"
+VERSION_CODE="${VERSION_CODE:-5}"
+APK_OUT="$ROOT/../TechGestor-$VERSION_NAME.apk"
+
 OUT="$ROOT/build"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/assets/www"
 
-echo "== assets =="
+echo "== assets (v$VERSION_NAME, versionCode $VERSION_CODE) =="
 cp "$ROOT"/../techgestor/* "$OUT/assets/www/"
 
 echo "== javac =="
@@ -34,8 +48,8 @@ echo "== aapt2 =="
   -R "$OUT/res.zip" \
   --min-sdk-version 24 \
   --target-sdk-version 34 \
-  --version-code 5 \
-  --version-name "2.0.3" \
+  --version-code "$VERSION_CODE" \
+  --version-name "$VERSION_NAME" \
   --auto-add-overlay
 
 echo "== dex no apk =="
@@ -45,16 +59,33 @@ echo "== zipalign =="
 "$BT/zipalign" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
 echo "== assinatura =="
-KS="$ROOT/debug.keystore"
-if [ ! -f "$KS" ]; then
-  keytool -genkeypair -keystore "$KS" -alias androiddebugkey -keyalg RSA -keysize 2048 \
-    -validity 10000 -storepass android -keypass android \
-    -dname "CN=TechGestor, O=TechGestor, C=BR" >/dev/null 2>&1
+KS="$ROOT/release.keystore"
+if [ -n "${TECHGESTOR_KEYSTORE_B64:-}" ]; then
+  printf '%s' "$TECHGESTOR_KEYSTORE_B64" | base64 -d > "$KS"
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --ks-key-alias androiddebugkey --min-sdk-version 24 \
-  --out "$ROOT/../TechGestor-2.0.3.apk" "$OUT/aligned.apk"
+STORE_PASS="${TECHGESTOR_KEYSTORE_PASSWORD:-}"
+KEY_ALIAS="${TECHGESTOR_KEY_ALIAS:-}"
+KEY_PASS="${TECHGESTOR_KEY_PASSWORD:-$STORE_PASS}"
 
-"$BT/apksigner" verify --print-certs "$ROOT/../TechGestor-2.0.3.apk"
-echo "== OK: $ROOT/../TechGestor-2.0.3.apk =="
-ls -lh "$ROOT/../TechGestor-2.0.3.apk"
+if [ -f "$KS" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+  echo "   keystore de release: $KS"
+  "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$STORE_PASS" --key-pass "pass:$KEY_PASS" \
+    --ks-key-alias "$KEY_ALIAS" --min-sdk-version 24 \
+    --out "$APK_OUT" "$OUT/aligned.apk"
+else
+  echo "   AVISO: sem keystore de release configurado — assinando com debug."
+  echo "   APK de debug só instala com desinstalação da versão anterior."
+  KS="$ROOT/debug.keystore"
+  if [ ! -f "$KS" ]; then
+    keytool -genkeypair -keystore "$KS" -alias androiddebugkey -keyalg RSA -keysize 2048 \
+      -validity 10000 -storepass android -keypass android \
+      -dname "CN=TechGestor, O=TechGestor, C=BR" >/dev/null 2>&1
+  fi
+  "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+    --ks-key-alias androiddebugkey --min-sdk-version 24 \
+    --out "$APK_OUT" "$OUT/aligned.apk"
+fi
+
+"$BT/apksigner" verify --print-certs "$APK_OUT"
+echo "== OK: $APK_OUT =="
+ls -lh "$APK_OUT"

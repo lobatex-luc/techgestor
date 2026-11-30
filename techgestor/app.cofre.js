@@ -1,6 +1,105 @@
 /* ---------------------- tela: cofre ---------------------- */
+function vaultConfigured() {
+  return !!(DB.settings.vault || DB.settings.pin);
+}
+/* Senha em claro só enquanto o cofre está desbloqueado, na memória. */
+function secretOf(cred) {
+  if (!cred) return '';
+  if (S.secrets[cred.id] != null) return S.secrets[cred.id];
+  return cred.password || '';
+}
+function lockVault() {
+  S.vault = false;
+  S.pin = '';
+  S.key = null;
+  S.secrets = {};
+  S.shown.clear();
+}
+async function loadSecrets(key) {
+  const out = {};
+  for (let i = 0; i < DB.creds.length; i++) {
+    const cred = DB.creds[i];
+    if (!cred.enc) continue;
+    try {
+      out[cred.id] = await decryptText(key, cred.enc);
+    } catch (e) {
+      out[cred.id] = '';
+    }
+  }
+  S.secrets = out;
+}
+/* Guarda a senha: cifrada se houver chave, em texto puro só no modo
+   de compatibilidade (WebView sem crypto.subtle). */
+async function storePassword(cred, plain) {
+  if (S.key && cryptoAvailable()) {
+    cred.enc = await encryptText(S.key, plain);
+    cred.password = '';
+  } else {
+    cred.enc = null;
+    cred.password = plain;
+  }
+  S.secrets[cred.id] = plain;
+}
+/* Converte o cofre antigo (PIN + senhas em texto puro) para cifrado. */
+async function migrateVault(pin) {
+  const made = await createVault(pin);
+  for (let i = 0; i < DB.creds.length; i++) {
+    const cred = DB.creds[i];
+    if (cred.enc) continue;
+    const plain = cred.password || '';
+    if (plain) await storePasswordWith(made.key, cred, plain);
+  }
+  DB.settings.vault = made.meta;
+  DB.settings.pin = '';
+  S.key = made.key;
+  await loadSecrets(made.key);
+  persist();
+}
+async function storePasswordWith(key, cred, plain) {
+  cred.enc = await encryptText(key, plain);
+  cred.password = '';
+  S.secrets[cred.id] = plain;
+}
+/* Devolve true se abriu o cofre com o PIN. */
+async function unlockVault(pin) {
+  pin = String(pin || '');
+  if (!vaultConfigured()) return false;
+  if (!DB.settings.vault) {
+    if (DB.settings.pin !== pin) return false;
+    if (!cryptoAvailable()) {
+      S.secrets = {};
+      DB.creds.forEach(c => { if (c.password) S.secrets[c.id] = c.password; });
+      return true;
+    }
+    await migrateVault(pin);
+    return true;
+  }
+  if (!cryptoAvailable()) return false;
+  const key = await openVault(pin, DB.settings.vault);
+  if (!key) return false;
+  S.key = key;
+  await loadSecrets(key);
+  return true;
+}
+/* Troca o PIN recifrando todas as senhas com a chave nova. */
+async function setVaultPin(pin) {
+  const made = await createVault(pin);
+  for (let i = 0; i < DB.creds.length; i++) {
+    const cred = DB.creds[i];
+    const plain = S.secrets[cred.id] != null ? S.secrets[cred.id] : (cred.password || '');
+    if (cred.enc || plain) await storePasswordWith(made.key, cred, plain);
+  }
+  DB.settings.vault = made.meta;
+  DB.settings.pin = '';
+  S.key = made.key;
+  await loadSecrets(made.key);
+}
+
 function lockView() {
   const dots = [0, 1, 2, 3].map(i => `<span class="pindot ${i < S.pin.length ? 'on' : ''}"></span>`).join('');
+  const hint = vaultConfigured()
+    ? 'Seu PIN nunca sai do aparelho: as senhas são cifradas com ele.'
+    : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre.';
   const content = `
     <div class="vault-hero">
       <div class="vault-lock">${ico('lock')}</div>
@@ -10,11 +109,10 @@ function lockView() {
     </div>
     <div class="keypad">
       ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin-key" data-k="${n}">${n}</button>`).join('')}
-      <button class="plain" data-act="bio" aria-label="Usar biometria">${ico('finger')}</button>
       <button data-act="pin-key" data-k="0">0</button>
       <button class="plain" data-act="pin-del" aria-label="Apagar">${ico('back')}</button>
     </div>
-    <p class="hint center" style="margin-top:6px">${DB.settings.pin ? 'Digite o PIN que você definiu · biometria simulada' : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre'}</p>`;
+    <p class="hint center" style="margin-top:6px">${hint}</p>`;
   return shell({ title: 'Senhas', subtitle: 'Cofre protegido', actions: themeBtn() + confBtn() }, content);
 }
 
@@ -43,8 +141,11 @@ function vaultView() {
       <button class="chip ${!filter ? 'on' : ''}" data-act="filter-cred" data-id="">Todos</button>
       ${DB.clients.map(c => `<button class="chip ${filter === c.id ? 'on' : ''}" data-act="filter-cred" data-id="${c.id}">${esc(c.name)}</button>`).join('')}
     </div>`;
+  const mode = DB.settings.vault
+    ? 'Cifradas com o seu PIN (AES-GCM).'
+    : 'Sem criptografia neste aparelho — não guarde senhas críticas aqui.';
   const content = `
-    <div class="alert ok">${ico('lockOpen')}<div><strong>Cofre desbloqueado</strong><span>${DB.creds.length} credenciais guardadas neste dispositivo.</span></div></div>
+    <div class="alert ok">${ico('lockOpen')}<div><strong>Cofre desbloqueado</strong><span>${DB.creds.length} credenciais · ${mode}</span></div></div>
     <div class="searchbar">
       ${ico('search')}
       <input id="searchInput" data-key="senhas" placeholder="Buscar serviço, usuário ou cliente" value="${esc(S.q.senhas || '')}" autocomplete="off">
@@ -63,6 +164,8 @@ function credView(id) {
   if (!p) return shell({ title: 'Credencial', back: true }, emptyBox('Credencial não encontrada', ''));
   const cli = get.client(p.clientId);
   const visible = S.shown.has(id);
+  const pass = secretOf(p);
+  const url = safeUrl(p.url);
   const content = `
     <div class="card profile">
       <div class="avatar lg">${ico('key')}</div>
@@ -75,13 +178,13 @@ function credView(id) {
         <button class="iconbtn sm" data-act="copy-text" data-val="${esc(p.username)}" aria-label="Copiar usuário">${ico('copy')}</button>
       </div>
       <div class="cred-field">
-        <div class="cf-main"><span>Senha</span><strong class="mono">${visible ? esc(p.password) : '••••••••••'}</strong></div>
+        <div class="cf-main"><span>Senha</span><strong class="mono">${visible ? esc(pass) : '••••••••••'}</strong></div>
         <button class="iconbtn sm" data-act="toggle-show" data-id="${p.id}" aria-label="Mostrar senha">${ico(visible ? 'eyeoff' : 'eye')}</button>
         <button class="iconbtn sm" data-act="copy-pass" data-id="${p.id}" aria-label="Copiar senha">${ico('copy')}</button>
       </div>
       <div class="cred-field">
         <div class="cf-main"><span>URL</span><strong>${esc(p.url || '—')}</strong></div>
-        ${p.url ? `<a class="iconbtn sm" href="${esc(p.url)}" target="_blank" rel="noopener" aria-label="Abrir site">${ico('external')}</a>` : ''}
+        ${url ? `<a class="iconbtn sm" href="${esc(url)}" target="_blank" rel="noopener" aria-label="Abrir site">${ico('external')}</a>` : ''}
       </div>
       ${p.notes ? `<div class="cred-field"><div class="cf-main"><span>Observações</span><strong style="font-weight:500;font-size:13px">${esc(p.notes)}</strong></div></div>` : ''}
     </div>
@@ -89,7 +192,7 @@ function credView(id) {
       <button class="btn btn-primary" data-act="edit-cred" data-id="${p.id}">${ico('edit')} Editar credencial</button>
       <button class="btn btn-danger-ghost" data-act="del-cred" data-id="${p.id}">${ico('trash')} Excluir</button>
     </div>
-    <p class="hint center">Senhas ficam salvas apenas neste dispositivo.</p>`;
+    <p class="hint center">${p.enc ? 'Senha cifrada neste aparelho.' : 'Senha sem criptografia neste aparelho.'}</p>`;
   return shell({ title: 'Detalhes da senha', subtitle: p.service, back: true }, content);
 }
 
@@ -99,11 +202,11 @@ function credFormView(id) {
     <form class="form" data-form="cred" data-id="${p ? p.id : ''}">
       <label class="field"><span>Cliente</span><select class="input" name="clientId" required>${clientOptions(p ? p.clientId : '', false)}</select></label>
       ${field('Serviço / sistema', 'service', p ? p.service : '', 'required placeholder="Ex.: E-mail, roteador, prontuário"')}
-      ${field('Usuário', 'username', p ? p.username : '', 'placeholder="usuario@email.com"')}
+      ${field('Usuário', 'username', p ? p.username : '', 'placeholder="usuario@email.com" autocomplete="off"')}
       <div class="field">
         <span>Senha</span>
         <div style="display:flex;gap:7px">
-          <input class="input" id="passField" name="password" value="${esc(p ? p.password : '')}" placeholder="••••••••" required>
+          <input class="input" id="passField" type="password" name="password" value="${esc(p ? secretOf(p) : '')}" placeholder="••••••••" autocomplete="new-password" required>
           <button class="iconbtn" type="button" data-act="gen-pass" aria-label="Gerar senha forte" style="height:46px;width:46px">${ico('key')}</button>
         </div>
       </div>
@@ -127,9 +230,13 @@ function credFormView(id) {
 function genPassword(len) {
   const sets = ['abcdefghijkmnopqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '!@#$%&*?-_+='];
   const all = sets.join('');
+  /* Amostragem sem viés de módulo */
   const rnd = n => {
+    const limit = Math.floor(4294967296 / n) * n;
     const a = new Uint32Array(1);
-    crypto.getRandomValues(a);
+    do {
+      crypto.getRandomValues(a);
+    } while (a[0] >= limit);
     return a[0] % n;
   };
   const out = sets.map(s => s[rnd(s.length)]);
