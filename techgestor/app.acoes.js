@@ -112,6 +112,13 @@ function stopTimer(clientId) {
 
 /* ---------------------- cofre ---------------------- */
 async function tryUnlock(pin) {
+  const wait = lockWaitMs();
+  if (wait > 0) {
+    S.pin = '';
+    render();
+    toast(`Aguarde ${Math.ceil(wait / 1000)} s antes de tentar de novo.`);
+    return;
+  }
   let ok = false;
   try {
     ok = await unlockVault(pin);
@@ -119,15 +126,22 @@ async function tryUnlock(pin) {
     ok = false;
   }
   if (ok) {
+    clearVaultFails();
+    S.lastActivity = Date.now();
     S.vault = true;
     render();
-    toast('Cofre desbloqueado.');
+    toast('Cofre desbloqueado. Ele se bloqueia sozinho em 3 minutos sem uso.');
   } else {
     S.vault = false;
     S.key = null;
     S.secrets = {};
+    registerVaultFail();
+    const blocked = lockWaitMs();
+    const left = Math.max(0, VAULT_MAX_TRIES - Number(DB.settings.pinFails || 0));
     render();
-    toast('PIN incorreto. Tente novamente.');
+    toast(blocked > 0
+      ? `PIN incorreto. Teclado bloqueado por ${Math.ceil(blocked / 1000)} s.`
+      : `PIN incorreto. ${left} tentativa(s) antes do bloqueio.`);
   }
 }
 
@@ -147,7 +161,7 @@ function exportData() {
   }
   const name = 'techgestor-backup-' + todayISO() + '.json';
   const bridge = window.AndroidShare;
-  if (bridge && typeof bridge.shareFile === 'function' && cryptoAvailable()) {
+  if (bridge && typeof bridge.shareFile === 'function') {
     try {
       const res = bridge.shareFile(bytesToB64(new TextEncoder().encode(json)), name, 'application/json', 'Backup do TechGestor', 'Backup dos dados do TechGestor.');
       if (res === 'ok') {
@@ -179,13 +193,18 @@ async function importData(file) {
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
-    raw = parsed && parsed.data ? parsed.data : parsed;
-    if (!raw || typeof raw !== 'object') throw new Error('formato');
+    if (!parsed || typeof parsed !== 'object') throw new Error('formato');
+    if (parsed.app && parsed.app !== 'TechGestor') throw new Error('outro app');
+    raw = parsed.data ? parsed.data : parsed;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.clients) || !raw.settings) throw new Error('formato');
   } catch (e) {
     toast('Arquivo inválido. Use um backup gerado pelo TechGestor.');
     return;
   }
-  if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado.')) return;
+  if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado (dá para desfazer em Ajustes → Backup).')) return;
+  try {
+    localStorage.setItem(PREIMPORT_KEY, JSON.stringify(DB));
+  } catch (e) {}
   DB = normalize(raw);
   S.key = null;
   S.secrets = {};
@@ -306,6 +325,10 @@ document.addEventListener('click', ev => {
         toast('Defina um PIN em Ajustes → Segurança do cofre.');
         break;
       }
+      if (lockWaitMs() > 0) {
+        toast('Teclado bloqueado. Aguarde alguns segundos.');
+        break;
+      }
       if (S.pin.length >= 4) break;
       S.pin += btn.dataset.k;
       if (S.pin.length === 4) {
@@ -420,7 +443,7 @@ document.addEventListener('click', ev => {
       inv.status = 'pago';
       persist();
       render();
-      toast('Comprovante marcado como pago.');
+      toast('Comprovante marcado como pago. Ele não será mais alterado.');
       break;
     }
     case 'del-invoice': {
@@ -456,6 +479,35 @@ document.addEventListener('click', ev => {
     case 'export-data':
       exportData();
       break;
+    case 'undo-import': {
+      let raw = '';
+      try { raw = localStorage.getItem(PREIMPORT_KEY) || ''; } catch (e) {}
+      if (!raw) {
+        toast('Nada para desfazer.');
+        break;
+      }
+      if (!confirm('Voltar aos dados de antes da última importação?')) break;
+      try {
+        DB = normalize(JSON.parse(raw));
+      } catch (e) {
+        toast('A cópia anterior está corrompida.');
+        break;
+      }
+      try { localStorage.removeItem(PREIMPORT_KEY); } catch (e) {}
+      S.key = null;
+      S.secrets = {};
+      S.vault = false;
+      S.pin = '';
+      S.shown.clear();
+      S.timer = null;
+      saveTimer();
+      S.q = {};
+      S.month = curMonth();
+      persist();
+      render();
+      toast('Dados anteriores restaurados.');
+      break;
+    }
     case 'wipe-data':
       if (!confirm('Apagar TODOS os dados deste aplicativo? Não há como recuperar.')) break;
       if (!confirm('Tem certeza? Clientes, horas, estoque, senhas e comprovantes serão apagados.')) break;
@@ -728,6 +780,34 @@ document.addEventListener('submit', async ev => {
     toast('PIN atualizado e senhas recifradas.');
   }
 });
+
+/* ---------------------- bloqueio automático do cofre ---------------------- */
+/* Sem uso por 3 minutos, ou ao sair do app, a chave sai da memória. */
+const VAULT_IDLE_MS = 3 * 60 * 1000;
+function noteActivity() {
+  S.lastActivity = Date.now();
+}
+['pointerdown', 'keydown', 'input', 'change', 'focusin'].forEach(name => {
+  document.addEventListener(name, noteActivity, true);
+});
+function autoLockVault(message) {
+  if (!S.vault) return;
+  lockVault();
+  if (S.tab === 'senhas') {
+    S.stack = [{ name: 'senhas' }];
+    render();
+  }
+  toast(message);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) autoLockVault('Cofre bloqueado ao sair do app.');
+  else S.lastActivity = Date.now();
+});
+setInterval(() => {
+  if (S.vault && Date.now() - (S.lastActivity || Date.now()) > VAULT_IDLE_MS) {
+    autoLockVault('Cofre bloqueado por inatividade.');
+  }
+}, 15000);
 
 /* relógio do cronômetro */
 setInterval(() => {

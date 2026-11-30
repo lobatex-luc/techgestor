@@ -41,7 +41,7 @@ function stockView() {
     ${low ? `<div class="alert warn">${ico('alert')}<div><strong>${low} item${low === 1 ? '' : 's'} abaixo do mínimo</strong><span>Reponha para não ficar sem peças nos atendimentos.</span></div></div>` : ''}
     <div class="searchbar">
       ${ico('search')}
-      <input id="searchInput" data-key="estoque" placeholder="Buscar item ou categoria" value="${esc(S.q.estoque || '')}" autocomplete="off">
+      <input id="searchInput" data-key="estoque" aria-label="Buscar item do estoque" placeholder="Buscar item ou categoria" value="${esc(S.q.estoque || '')}" autocomplete="off">
     </div>
     <div class="list" id="listHost">${S.listRender()}</div>
     <button class="fab" data-act="new-item" aria-label="Novo item">${ico('plus')}</button>`;

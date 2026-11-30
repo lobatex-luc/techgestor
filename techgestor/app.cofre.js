@@ -15,6 +15,29 @@ function lockVault() {
   S.secrets = {};
   S.shown.clear();
 }
+/* Bloqueio progressivo do teclado: cinco erros seguidos pedem espera,
+   que dobra a cada erro extra (até 16 minutos). */
+const VAULT_MAX_TRIES = 5;
+const VAULT_LOCK_MS = 60000;
+function lockWaitMs() {
+  return Math.max(0, Number(DB.settings.pinLockUntil || 0) - Date.now());
+}
+function registerVaultFail() {
+  const fails = (Number(DB.settings.pinFails) || 0) + 1;
+  DB.settings.pinFails = fails;
+  if (fails >= VAULT_MAX_TRIES) {
+    const extra = fails - VAULT_MAX_TRIES;
+    DB.settings.pinLockUntil = Date.now() + VAULT_LOCK_MS * Math.pow(2, Math.min(extra, 4));
+  }
+  persist();
+}
+function clearVaultFails() {
+  if (DB.settings.pinFails || DB.settings.pinLockUntil) {
+    DB.settings.pinFails = 0;
+    DB.settings.pinLockUntil = 0;
+    persist();
+  }
+}
 async function loadSecrets(key) {
   const out = {};
   for (let i = 0; i < DB.creds.length; i++) {
@@ -64,6 +87,7 @@ async function storePasswordWith(key, cred, plain) {
 async function unlockVault(pin) {
   pin = String(pin || '');
   if (!vaultConfigured()) return false;
+  if (lockWaitMs() > 0) return false;
   if (!DB.settings.vault) {
     if (DB.settings.pin !== pin) return false;
     if (!cryptoAvailable()) {
@@ -92,27 +116,32 @@ async function setVaultPin(pin) {
   DB.settings.vault = made.meta;
   DB.settings.pin = '';
   S.key = made.key;
+  clearVaultFails();
   await loadSecrets(made.key);
 }
 
 function lockView() {
   const dots = [0, 1, 2, 3].map(i => `<span class="pindot ${i < S.pin.length ? 'on' : ''}"></span>`).join('');
-  const hint = vaultConfigured()
-    ? 'Seu PIN nunca sai do aparelho: as senhas são cifradas com ele.'
-    : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre.';
+  const wait = lockWaitMs();
+  const locked = wait > 0;
+  const hint = locked
+    ? `Teclado bloqueado por ${Math.ceil(wait / 1000)} s — muitas tentativas erradas.`
+    : vaultConfigured()
+      ? 'Seu PIN nunca sai do aparelho: as senhas são cifradas com ele.'
+      : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre.';
   const content = `
     <div class="vault-hero">
       <div class="vault-lock">${ico('lock')}</div>
       <h2>Cofre de senhas</h2>
       <p>Digite seu PIN de 4 dígitos para acessar as credenciais dos clientes.</p>
-      <div class="pindots">${dots}</div>
+      <div class="pindots" role="status" aria-label="${S.pin.length} de 4 dígitos digitados">${dots}</div>
     </div>
     <div class="keypad">
-      ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin-key" data-k="${n}">${n}</button>`).join('')}
-      <button data-act="pin-key" data-k="0">0</button>
-      <button class="plain" data-act="pin-del" aria-label="Apagar">${ico('back')}</button>
+      ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin-key" data-k="${n}" ${locked ? 'disabled' : ''}>${n}</button>`).join('')}
+      <button data-act="pin-key" data-k="0" ${locked ? 'disabled' : ''}>0</button>
+      <button class="plain" data-act="pin-del" aria-label="Apagar" ${locked ? 'disabled' : ''}>${ico('back')}</button>
     </div>
-    <p class="hint center" style="margin-top:6px">${hint}</p>`;
+    <p class="hint center" style="margin-top:6px">${esc(hint)}</p>`;
   return shell({ title: 'Senhas', subtitle: 'Cofre protegido', actions: themeBtn() + confBtn() }, content);
 }
 
@@ -148,7 +177,7 @@ function vaultView() {
     <div class="alert ok">${ico('lockOpen')}<div><strong>Cofre desbloqueado</strong><span>${DB.creds.length} credenciais · ${mode}</span></div></div>
     <div class="searchbar">
       ${ico('search')}
-      <input id="searchInput" data-key="senhas" placeholder="Buscar serviço, usuário ou cliente" value="${esc(S.q.senhas || '')}" autocomplete="off">
+      <input id="searchInput" data-key="senhas" aria-label="Buscar credencial" placeholder="Buscar serviço, usuário ou cliente" value="${esc(S.q.senhas || '')}" autocomplete="off">
     </div>
     ${chips}
     <div class="list" id="listHost">${S.listRender()}</div>
@@ -203,13 +232,13 @@ function credFormView(id) {
       <label class="field"><span>Cliente</span><select class="input" name="clientId" required>${clientOptions(p ? p.clientId : '', false)}</select></label>
       ${field('Serviço / sistema', 'service', p ? p.service : '', 'required placeholder="Ex.: E-mail, roteador, prontuário"')}
       ${field('Usuário', 'username', p ? p.username : '', 'placeholder="usuario@email.com" autocomplete="off"')}
-      <div class="field">
+      <label class="field" for="passField">
         <span>Senha</span>
         <div style="display:flex;gap:7px">
           <input class="input" id="passField" type="password" name="password" value="${esc(p ? secretOf(p) : '')}" placeholder="••••••••" autocomplete="new-password" required>
           <button class="iconbtn" type="button" data-act="gen-pass" aria-label="Gerar senha forte" style="height:46px;width:46px">${ico('key')}</button>
         </div>
-      </div>
+      </label>
       <label class="field"><span>Tamanho da senha gerada</span>
         <select class="input" id="passLen">
           <option value="12">12 caracteres</option>

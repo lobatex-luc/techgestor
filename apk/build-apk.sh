@@ -20,9 +20,18 @@ PATH="$JAVA_HOME/bin:$PATH"
 VERSION_FILE="$ROOT/../VERSION"
 VERSION_NAME="$(sed -n '1p' "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
 VERSION_CODE="$(sed -n '2p' "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
-VERSION_NAME="${VERSION_NAME:-2.0.3}"
-VERSION_CODE="${VERSION_CODE:-5}"
+VERSION_NAME="${VERSION_NAME:-2.0.4}"
+VERSION_CODE="${VERSION_CODE:-6}"
 APK_OUT="$ROOT/../TechGestor-$VERSION_NAME.apk"
+
+# A versão exibida no app vem de techgestor/version.js: se divergir de VERSION,
+# o build para aqui em vez de publicar um APK com número errado.
+APP_VERSION_JS="$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" "$ROOT/../techgestor/version.js" 2>/dev/null | head -1)"
+if [ "$APP_VERSION_JS" != "$VERSION_NAME" ]; then
+  echo "ERRO: techgestor/version.js diz '$APP_VERSION_JS' e VERSION diz '$VERSION_NAME'." >&2
+  echo "Atualize os dois antes de compilar." >&2
+  exit 1
+fi
 
 OUT="$ROOT/build"
 rm -rf "$OUT"

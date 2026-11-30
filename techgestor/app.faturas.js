@@ -1,4 +1,21 @@
 /* ---------------------- tela: faturas ---------------------- */
+/* Dados gravados no comprovante. Usado para exibir documento pago sem
+   recalculá-lo com lançamentos posteriores. */
+function invoiceSnapshot(inv) {
+  const hoursValue = inv.hoursValue != null && num(inv.hoursValue) !== 0
+    ? num(inv.hoursValue)
+    : num(inv.total) - num(inv.parts);
+  return {
+    items: inv.items || [],
+    parts: inv.partItems || [],
+    hours: num(inv.hours),
+    hoursValue,
+    partsTotal: num(inv.parts),
+    total: num(inv.total),
+    rate: inv.rate == null ? null : num(inv.rate)
+  };
+}
+
 function invoiceDoc(c, mk, data, number, status, sentAt) {
   const tech = DB.settings.tech;
   const pay = DB.settings.pay || {};
@@ -93,7 +110,7 @@ function invoicesView() {
       </div>
       <div class="setting-row" style="margin-top:6px">
         <div class="sr-main"><strong>Dia do lembrete</strong><span>O app avisa no Início a partir deste dia</span></div>
-        <select class="input" data-act="send-day" style="width:88px;height:40px">
+        <select class="input" data-act="send-day" aria-label="Dia do lembrete" style="width:88px;height:40px">
           ${Array.from({ length: 28 }, (_, i) => i + 1).map(d => `<option value="${d}" ${Number(DB.settings.sendDay) === d ? 'selected' : ''}>dia ${d}</option>`).join('')}
         </select>
       </div>
@@ -101,7 +118,7 @@ function invoicesView() {
     </div>
 
     <div class="section-title"><h2>Histórico</h2><span class="badge">${history.length}</span></div>
-    <select class="input" data-act="filter-inv">
+    <select class="input" data-act="filter-inv" aria-label="Filtrar histórico por cliente">
       <option value="">Todos os clientes</option>
       ${DB.clients.map(c => `<option value="${c.id}" ${filter === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
     </select>
@@ -125,12 +142,15 @@ function invoicePreviewView(clientId, mk) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente não encontrado', ''));
   const inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
-  const data = invoiceData(c, mk);
+  /* Pago: mostra exatamente o documento gravado, não o recálculo do mês. */
+  const paid = !!inv && inv.status === 'pago';
+  const data = paid ? invoiceSnapshot(inv) : invoiceData(c, mk);
   const number = inv ? inv.number : peekNumber();
   const status = inv ? inv.status : 'pendente';
   const canSend = data.total > 0;
   const content = `
     ${invoiceDoc(c, mk, data, number, status, inv ? inv.sentAt : null)}
+    ${paid ? `<div class="alert ok">${ico('check')}<div><strong>Comprovante pago</strong><span>Este documento está fechado: lançamentos novos ou editados não alteram os valores acima.</span></div></div>` : ''}
     <div class="card">
       <label class="field"><span>Número do comprovante (opcional)</span>
         <input class="input" id="invoiceNumber" value="${esc(number)}" placeholder="Ex.: 0045">
@@ -154,19 +174,7 @@ function invoiceView(id) {
   if (!inv) return shell({ title: 'Comprovante', back: true }, emptyBox('Comprovante não encontrado', ''));
   const c = get.client(inv.clientId);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente removido', ''));
-  const hours = num(inv.hours);
-  const hoursValue = inv.hoursValue != null && inv.hoursValue !== 0
-    ? num(inv.hoursValue)
-    : num(inv.total) - num(inv.parts);
-  const data = {
-    items: inv.items || [],
-    parts: inv.partItems || [],
-    hours,
-    hoursValue,
-    partsTotal: num(inv.parts),
-    total: num(inv.total),
-    rate: inv.rate == null ? null : num(inv.rate)
-  };
+  const data = invoiceSnapshot(inv);
   const content = `
     ${invoiceDoc(c, inv.month, data, inv.number, inv.status, inv.sentAt)}
     <div class="card">
@@ -213,6 +221,10 @@ function sentView(invoiceId) {
 function configView() {
   const st = DB.settings;
   const encrypted = !!st.vault;
+  let hasPreimport = false;
+  try {
+    hasPreimport = !!localStorage.getItem(PREIMPORT_KEY);
+  } catch (e) {}
   const securityState = encrypted
     ? 'PIN definido · senhas cifradas (PBKDF2 + AES-GCM)'
     : st.pin
@@ -257,7 +269,7 @@ function configView() {
       </div>
       <div class="setting-row">
         <div class="sr-main"><strong>Dia do lembrete</strong><span>Usado no aviso de faturamento</span></div>
-        <select class="input" data-act="send-day" style="width:96px;height:40px">
+        <select class="input" data-act="send-day" aria-label="Dia do lembrete" style="width:96px;height:40px">
           ${Array.from({ length: 28 }, (_, i) => i + 1).map(d => `<option value="${d}" ${Number(st.sendDay) === d ? 'selected' : ''}>dia ${d}</option>`).join('')}
         </select>
       </div>
@@ -272,6 +284,7 @@ function configView() {
       <div class="setting-row">
         <div class="sr-main"><strong>${encrypted ? 'Cofre cifrado' : (st.pin ? 'Cofre sem criptografia' : 'Cofre desativado')}</strong><span>${securityState}</span></div>
       </div>
+      <p class="hint" style="margin-top:8px">O cofre se bloqueia sozinho ao sair do app e após 3 minutos sem uso. Depois de 5 PINs errados, o teclado espera antes de aceitar outra tentativa.</p>
       ${S.vault
         ? `<form class="form" data-form="pin" style="margin-top:10px">
             <div class="formgrid">
@@ -292,8 +305,9 @@ function configView() {
         <label class="btn btn-ghost" style="cursor:pointer">${ico('arrowDown')} Importar backup
           <input id="importFile" type="file" accept="application/json,.json" hidden>
         </label>
+        ${hasPreimport ? `<button class="btn btn-ghost" data-act="undo-import">${ico('back')} Desfazer última importação</button>` : ''}
       </div>
-      <p class="hint" style="margin-top:8px">No backup, as senhas do cofre seguem cifradas: para lê-las depois é preciso o mesmo PIN.</p>
+      <p class="hint" style="margin-top:8px">No backup, as senhas do cofre seguem cifradas: para lê-las depois é preciso o mesmo PIN. A importação guarda uma cópia dos dados anteriores para desfazer.</p>
     </div>
 
     <div class="card">

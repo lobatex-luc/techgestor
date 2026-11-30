@@ -1,5 +1,35 @@
 # Correções aplicadas
 
+## Versão 2.0.4
+
+- **Versão única.** `techgestor/version.js` é a fonte da versão exibida e a
+  `VERSION` continua sendo a do pacote; `apk/build-apk.sh` e o workflow falham se
+  os dois números divergirem, em vez de publicar um APK com número errado.
+- **Compartilhamento no Android 7–9.** `ShareProvider` (ContentProvider próprio,
+  sem AndroidX, porque o build não usa Gradle) serve o PDF e o backup a partir do
+  cache. Antes, `MediaStore.Downloads` só existia a partir do Android 10 e o
+  arquivo não saía do app — mas a ponte dizia "ok" mesmo assim. Agora ela devolve
+  `"ok"` só com arquivo real e `"text"` quando só o texto vai seguir, e o app
+  avisa nesse caso. O backup no APK também deixou de depender de `crypto.subtle`.
+- **Cofre com bloqueio progressivo.** Cinco PINs errados seguidos bloqueiam o
+  teclado por 60 s, dobrando a cada erro extra (até 16 min); o contador fica
+  salvo, então fechar o app não zera a espera.
+- **Auto-bloqueio do cofre.** A chave sai da memória ao sair do app
+  (`visibilitychange`) e após 3 minutos sem uso. `FLAG_SECURE` impede captura de
+  tela e miniatura no seletor de apps recentes.
+- **Comprovante pago é imutável.** `buildInvoice` não reescreve documento com
+  status "pago", e a prévia/histórico exibem o instantâneo gravado
+  (`invoiceSnapshot`) em vez de recalcular com lançamentos posteriores.
+- **Importação de backup validada.** Só aceita arquivo do TechGestor (marcador
+  `app` + estrutura mínima), guarda uma cópia dos dados anteriores e oferece
+  "Desfazer última importação" em Ajustes → Backup.
+- **Cronômetro nunca negativo** quando o relógio do aparelho volta.
+- **Acessibilidade.** Campos de senha, busca, filtros e seletores de dia ganharam
+  rótulo/`aria-label`; os pontos do PIN são anunciados como status.
+- Release `v2.0.4` publicada com o APK gerado pelo workflow.
+
+## Versão anterior (commit 694fb71, sobre 3460135)
+
 Branch `correcoes`, sobre o commit `3460135`. Nenhuma alteração de layout ou de
 fluxo de telas; o objetivo foi corrigir os defeitos encontrados na revisão.
 
@@ -53,7 +83,7 @@ fluxo de telas; o objetivo foi corrigir os defeitos encontrados na revisão.
 ## Backup
 
 - **Exportar backup (.json)** e **Importar backup** em Ajustes. No APK o arquivo
-  sai pelo compartilhamento (nova ponte `AndroidShare.shareFile`), no navegador é
+  sai pelo compartilhamento (ponte `AndroidShare.shareFile`), no navegador é
   baixado. Senhas seguem cifradas no arquivo.
 
 ## Build e release

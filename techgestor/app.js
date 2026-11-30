@@ -1,7 +1,8 @@
 /* ---------------------- estado ---------------------- */
-const APP_VERSION = '2.0.3';
+/* APP_VERSION vem de techgestor/version.js (conferido contra VERSION no build). */
 const DB_VERSION = 3;
 const DB_KEY = 'techgestor.v2';
+const PREIMPORT_KEY = 'techgestor.v2.preimport';
 const TIMER_KEY = 'techgestor.timer';
 const OLD_KEYS = ['techgestor.v1'];
 
@@ -18,7 +19,8 @@ const S = {
   key: null,      // CryptoKey do cofre, só em memória
   secrets: {},    // senhas decifradas, só em memória
   saveError: false,
-  lastScreen: ''
+  lastScreen: '',
+  lastActivity: Date.now()
 };
 
 function emptyDB() {
@@ -36,8 +38,10 @@ function emptyDB() {
       autoSend: false,
       sendDay: 5,
       nextInvoice: 1,
-      pin: '',      // legado: só existe até o cofre ser cifrado
-      vault: null,  // { v, iter, salt, check }
+      pin: '',           // legado: só existe até o cofre ser cifrado
+      vault: null,       // { v, iter, salt, check }
+      pinFails: 0,       // tentativas erradas seguidas
+      pinLockUntil: 0,   // teclado do cofre bloqueado até este instante
       tech: { name: '', doc: '', email: '', phone: '', rate: 0 },
       pay: { pix: '', bank: '' }
     }
@@ -62,6 +66,8 @@ function normalize(raw) {
   db.settings.pay = Object.assign(emptyDB().settings.pay, st.pay && typeof st.pay === 'object' ? st.pay : {});
   db.settings.pin = str(st.pin);
   db.settings.vault = st.vault && typeof st.vault === 'object' && st.vault.salt ? st.vault : null;
+  db.settings.pinFails = Math.max(0, Math.round(num(st.pinFails)));
+  db.settings.pinLockUntil = Math.max(0, Number(st.pinLockUntil) || 0);
   db.settings.theme = st.theme === 'dark' ? 'dark' : 'light';
   db.settings.autoSend = !!st.autoSend;
   db.settings.sendDay = Math.min(28, Math.max(1, Number(st.sendDay) || 5));
@@ -267,7 +273,7 @@ function fmtDateTime(iso) {
   return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
 function fmtClock(ms) {
-  const total = Math.floor(ms / 1000);
+  const total = Math.floor(Math.max(0, ms) / 1000);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -362,7 +368,9 @@ function totalFor(clientId, mk) {
 }
 function timerElapsed() {
   if (!S.timer) return 0;
-  return S.timer.acc + (S.timer.running ? Date.now() - S.timer.startedAt : 0);
+  /* Se o relógio do aparelho voltar, o tempo nunca fica negativo. */
+  const ms = S.timer.acc + (S.timer.running ? Date.now() - S.timer.startedAt : 0);
+  return Math.max(0, ms);
 }
 function pendingClients(mk) {
   return DB.clients.filter(c => {
@@ -419,6 +427,12 @@ function buildInvoice(clientId, mk, opts) {
   const c = get.client(clientId);
   if (!c) return null;
   let inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
+  /* Comprovante já pago é documento fechado: lançamentos criados ou
+     editados depois do pagamento não reescrevem o que foi enviado. */
+  if (inv && inv.status === 'pago') {
+    if (o.number) inv.number = o.number;
+    return inv;
+  }
   const data = invoiceData(c, mk);
   const now = new Date().toISOString();
 

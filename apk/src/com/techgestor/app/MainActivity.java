@@ -1,6 +1,7 @@
 package com.techgestor.app;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.graphics.Color;
@@ -12,6 +13,7 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -20,6 +22,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
@@ -58,6 +62,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setStatusBar();
+        /* Senhas ficam na tela: nada de captura de tela nem miniatura no
+           seletor de apps recentes. */
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
 
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#0B1220"));
@@ -101,6 +108,9 @@ public class MainActivity extends Activity {
      * Ponte usada pelo app (window.AndroidShare): recebe um arquivo em base64
      * (PDF do comprovante ou JSON do backup) e abre o compartilhamento do
      * Android com o arquivo anexado e o texto pronto.
+     *
+     * Devolve "ok" só quando existe arquivo de verdade para anexar; "text"
+     * quando o app precisa avisar que só o texto vai seguir.
      */
     private class ShareBridge {
         @JavascriptInterface
@@ -121,18 +131,23 @@ public class MainActivity extends Activity {
             final String type = (mime == null || mime.trim().length() == 0) ? "application/octet-stream" : mime.trim();
             final String mailSubject = subject == null ? "" : subject;
             final String mailBody = body == null ? "" : body;
+            final Uri uri = storeFile(bytes, fileName, type);
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    shareFileNow(bytes, fileName, type, mailSubject, mailBody);
+                    shareFileNow(uri, fileName, type, mailSubject, mailBody);
                 }
             });
-            return "ok";
+            return uri != null ? "ok" : "text";
         }
     }
 
-    private void shareFileNow(byte[] bytes, String name, String mime, String subject, String body) {
-        Uri uri = null;
+    /**
+     * Grava o arquivo e devolve o URI para o Intent. No Android 10+ usa
+     * Downloads (o arquivo fica visível para o usuário); antes disso, ou se
+     * o MediaStore falhar, grava no cache e serve pelo ShareProvider.
+     */
+    private Uri storeFile(byte[] bytes, String name, String mime) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             OutputStream out = null;
             try {
@@ -140,24 +155,50 @@ public class MainActivity extends Activity {
                 cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TechGestor");
-                uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
                 if (uri != null) {
                     out = getContentResolver().openOutputStream(uri);
+                    if (out == null) return cacheUri(bytes, name);
                     out.write(bytes);
                     out.flush();
+                    return uri;
                 }
             } catch (Exception e) {
-                uri = null;
+                // cai para o cache/provider
             } finally {
                 if (out != null) {
                     try { out.close(); } catch (Exception ignored) { }
                 }
             }
         }
+        return cacheUri(bytes, name);
+    }
+
+    private Uri cacheUri(byte[] bytes, String name) {
+        try {
+            File dir = new File(getCacheDir(), "share");
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            File file = new File(dir, name);
+            FileOutputStream out = new FileOutputStream(file);
+            try {
+                out.write(bytes);
+                out.flush();
+            } finally {
+                out.close();
+            }
+            return Uri.parse("content://" + ShareProvider.AUTHORITY + "/" + Uri.encode(name));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void shareFileNow(Uri uri, String name, String mime, String subject, String body) {
         Intent send = new Intent(Intent.ACTION_SEND);
         if (uri != null) {
             send.setType(mime);
             send.putExtra(Intent.EXTRA_STREAM, uri);
+            /* ClipData garante a permissão de leitura para o app escolhido. */
+            send.setClipData(ClipData.newUri(getContentResolver(), name, uri));
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } else {
             send.setType("text/plain");

@@ -29,6 +29,15 @@ jobs:
           echo "name=$(sed -n '1p' VERSION | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
           echo "code=$(sed -n '2p' VERSION | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
 
+      - name: Conferir versão única
+        run: |
+          set -e
+          v="$(sed -n '1p' VERSION | tr -d '[:space:]')"
+          js="$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" techgestor/version.js | head -1)"
+          test -n "$v"
+          test "$v" = "$js"
+          echo "versão $v confere em VERSION e version.js"
+
       - name: Verificar sintaxe dos scripts
         run: |
           set -e

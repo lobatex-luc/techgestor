@@ -146,7 +146,7 @@ function clientsView() {
   const content = `
     <div class="searchbar">
       ${ico('search')}
-      <input id="searchInput" data-key="clientes" placeholder="Buscar por nome, e-mail ou CPF/CNPJ" value="${esc(S.q.clientes || '')}" autocomplete="off">
+      <input id="searchInput" data-key="clientes" aria-label="Buscar cliente" placeholder="Buscar por nome, e-mail ou CPF/CNPJ" value="${esc(S.q.clientes || '')}" autocomplete="off">
     </div>
     <div class="list" id="listHost">${S.listRender()}</div>
     <button class="fab" data-act="new-client" aria-label="Novo cliente">${ico('plus')}</button>`;
