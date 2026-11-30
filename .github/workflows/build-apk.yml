@@ -14,6 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_SDK_ROOT: /home/runner/android-sdk
+      # Senha do apk/keystore.enc (que também é a senha do keystore e da chave).
+      # Sem este secret o build falha de propósito: uma release assinada com outra
+      # chave não instala por cima da versão anterior.
+      TECHGESTOR_KEYSTORE_PASSPHRASE: ${{ secrets.TECHGESTOR_KEYSTORE_PASSPHRASE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +50,20 @@ jobs:
           done
           echo "scripts ok"
 
+      - name: Conferir keystore de release
+        run: |
+          set -e
+          if [ ! -f apk/keystore.enc ]; then
+            echo "ERRO: apk/keystore.enc não existe." >&2
+            exit 1
+          fi
+          if [ -z "${TECHGESTOR_KEYSTORE_PASSPHRASE:-}" ]; then
+            echo "ERRO: secret TECHGESTOR_KEYSTORE_PASSPHRASE vazio." >&2
+            echo "Sem ele o APK sairia com outra chave e não atualizaria o app." >&2
+            exit 1
+          fi
+          echo "keystore de release configurado"
+
       - name: Instalar Android SDK 34
         run: |
           set -e
@@ -57,11 +75,6 @@ jobs:
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Compilar o APK
-        env:
-          TECHGESTOR_KEYSTORE_B64: ${{ secrets.TECHGESTOR_KEYSTORE_B64 }}
-          TECHGESTOR_KEYSTORE_PASSWORD: ${{ secrets.TECHGESTOR_KEYSTORE_PASSWORD }}
-          TECHGESTOR_KEY_ALIAS: ${{ secrets.TECHGESTOR_KEY_ALIAS }}
-          TECHGESTOR_KEY_PASSWORD: ${{ secrets.TECHGESTOR_KEY_PASSWORD }}
         run: |
           set -e
           chmod +x apk/build-apk.sh
@@ -79,7 +92,8 @@ jobs:
         with:
           files: TechGestor-${{ steps.version.outputs.name }}.apk
           body: |
-            APK oficial do TechGestor (Android 7+).
+            APK oficial do TechGestor (Android 7+), assinado sempre com a mesma chave —
+            as próximas versões instalam por cima desta sem desinstalar.
             Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
             No primeiro uso o app pede seus dados e o PIN do cofre.
 

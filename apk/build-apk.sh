@@ -3,11 +3,12 @@
 # Requisitos: JAVA_HOME com JDK 17 e Android SDK com platforms;android-34 e build-tools;34.0.0.
 #
 # Versão: lida de VERSION (linha 1 = nome, linha 2 = versionCode).
-# Assinatura: use um keystore de release (obrigatório para atualizar sem desinstalar):
-#   TECHGESTOR_KEYSTORE_B64=... TECHGESTOR_KEYSTORE_PASSWORD=... \
-#   TECHGESTOR_KEY_ALIAS=... TECHGESTOR_KEY_PASSWORD=... bash apk/build-apk.sh
-# Sem essas variáveis o build cai no keystore de debug e o APK não instala por cima
-# de uma versão assinada com a chave de release.
+# Assinatura: sempre com o mesmo keystore, senão a atualização não instala por cima.
+#   - apk/keystore.enc é o keystore cifrado (AES-256) que fica no repositório;
+#   - TECHGESTOR_KEYSTORE_PASSPHRASE decifra esse arquivo e é também a senha do
+#     keystore e da chave.
+#   - TECHGESTOR_KEYSTORE_B64 continua aceito (keystore em base64) para builds manuais.
+# Sem nada disso o build local cai no keystore de debug; no CI (CI=true) ele falha.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -26,7 +27,7 @@ APK_OUT="$ROOT/../TechGestor-$VERSION_NAME.apk"
 
 # A versão exibida no app vem de techgestor/version.js: se divergir de VERSION,
 # o build para aqui em vez de publicar um APK com número errado.
-APP_VERSION_JS="$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" "$ROOT/../techgestor/version.js" 2>/dev/null | head -1)"
+APP_VERSION_JS="$(sed -n "s/.*APP_VERSION = '\\([^']*\\)'.*/\\1/p" "$ROOT/../techgestor/version.js" 2>/dev/null | head -1)"
 if [ "$APP_VERSION_JS" != "$VERSION_NAME" ]; then
   echo "ERRO: techgestor/version.js diz '$APP_VERSION_JS' e VERSION diz '$VERSION_NAME'." >&2
   echo "Atualize os dois antes de compilar." >&2
@@ -69,12 +70,25 @@ echo "== zipalign =="
 
 echo "== assinatura =="
 KS="$ROOT/release.keystore"
+STORE_PASS="${TECHGESTOR_KEYSTORE_PASSWORD:-${TECHGESTOR_KEYSTORE_PASSPHRASE:-}}"
+KEY_ALIAS="${TECHGESTOR_KEY_ALIAS:-techgestor}"
+KEY_PASS="${TECHGESTOR_KEY_PASSWORD:-$STORE_PASS}"
+
 if [ -n "${TECHGESTOR_KEYSTORE_B64:-}" ]; then
   printf '%s' "$TECHGESTOR_KEYSTORE_B64" | base64 -d > "$KS"
+elif [ -n "${TECHGESTOR_KEYSTORE_PASSPHRASE:-}" ] && [ -f "$ROOT/keystore.enc" ]; then
+  echo "   decifrando apk/keystore.enc"
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -a \
+    -in "$ROOT/keystore.enc" -out "$KS" -pass "pass:$TECHGESTOR_KEYSTORE_PASSPHRASE"
 fi
-STORE_PASS="${TECHGESTOR_KEYSTORE_PASSWORD:-}"
-KEY_ALIAS="${TECHGESTOR_KEY_ALIAS:-}"
-KEY_PASS="${TECHGESTOR_KEY_PASSWORD:-$STORE_PASS}"
+
+# No CI não existe keystore de debug reaproveitável: assinar com um keystore novo
+# gera uma release que ninguém consegue atualizar. Melhor falhar aqui.
+if [ -n "${CI:-}" ] && { [ ! -f "$KS" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ]; }; then
+  echo "ERRO: build de CI sem keystore de release." >&2
+  echo "Cadastre o secret TECHGESTOR_KEYSTORE_PASSPHRASE (senha do apk/keystore.enc)." >&2
+  exit 1
+fi
 
 if [ -f "$KS" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
   echo "   keystore de release: $KS"
@@ -95,6 +109,25 @@ else
     --out "$APK_OUT" "$OUT/aligned.apk"
 fi
 
+echo "== verificação =="
 "$BT/apksigner" verify --print-certs "$APK_OUT"
+
+# A chave de assinatura é o contrato de atualização do app: se o APK sair com outra
+# chave, quem instalou a versão anterior não consegue atualizar. O fingerprint fica
+# gravado em apk/fingerprint.txt para o build recusar uma release com chave trocada.
+FINGERPRINT_FILE="$ROOT/fingerprint.txt"
+if [ -f "$FINGERPRINT_FILE" ]; then
+  EXPECTED="$(tr -d '[:space:]' < "$FINGERPRINT_FILE" | tr 'a-f' 'A-F')"
+  ACTUAL="$("$BT/apksigner" verify --print-certs "$APK_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '[:space:]' | tr 'a-f' 'A-F')"
+  if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+    echo "ERRO: assinatura fora da chave esperada." >&2
+    echo "  esperado: $EXPECTED" >&2
+    echo "  obtido:   ${ACTUAL:-<nenhum>}" >&2
+    rm -f "$APK_OUT"
+    exit 1
+  fi
+  echo "   fingerprint confere: $EXPECTED"
+fi
+
 echo "== OK: $APK_OUT =="
 ls -lh "$APK_OUT"

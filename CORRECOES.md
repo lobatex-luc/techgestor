@@ -30,22 +30,29 @@
   seletor de apps recentes, porque a lista de senhas fica na tela.
 - Release `v2.0.4` publicada com o APK gerado pelo workflow.
 
-### Pendência de assinatura (ação sua)
+### Assinatura fixa (resolvido)
 
-O repositório não tem keystore de release cadastrado nos secrets, então o build
-assina com um keystore de debug **gerado a cada execução**. Isso quer dizer que o
-APK 2.0.4 instala em aparelho limpo, mas não atualiza por cima do 2.0.3 (chaves
-diferentes): é preciso desinstalar antes. Para releases atualizáveis:
+A 2.0.4 saiu assinada por um keystore de debug gerado no CI, então não instalava
+por cima da 2.0.3. Agora existe **um keystore de release permanente**, e o build
+não gera mais chave nova:
 
-```sh
-keytool -genkeypair -keystore techgestor-release.jks -alias techgestor \
-  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=TechGestor, O=TechGestor, C=BR"
-base64 -w0 techgestor-release.jks > keystore.b64
-```
+- `apk/keystore.enc` é o keystore cifrado (AES-256-CBC + PBKDF2, 200 mil
+  iterações) versionado no repositório. Sem a senha ele não serve para nada.
+- O secret `TECHGESTOR_KEYSTORE_PASSPHRASE` decifra o arquivo e é também a senha
+  do keystore e da chave (alias `techgestor`).
+- `apk/fingerprint.txt` guarda o SHA-256 do certificado
+  (`82:A1:3B:D5:…:14:46:73`). Depois de assinar, `build-apk.sh` compara o
+  fingerprint do APK com esse arquivo e **apaga o APK e falha** se não bater.
+- O workflow falha antes de compilar quando o secret está vazio ou quando
+  `apk/keystore.enc` não existe — nunca mais uma release "só instala em aparelho
+  limpo".
 
-Cadastre em Settings → Secrets and variables → Actions: `TECHGESTOR_KEYSTORE_B64`
-(conteúdo do `keystore.b64`), `TECHGESTOR_KEYSTORE_PASSWORD`, `TECHGESTOR_KEY_ALIAS`
-e `TECHGESTOR_KEY_PASSWORD`. O keystore nunca vai para o repositório.
+Cópia de segurança (fora do git): `apk/techgestor-release.jks` e
+`apk/LEIA-KEYSTORE.txt` com a senha. Guarde os dois: sem eles não dá para assinar
+uma atualização, e o secret não pode ser lido de volta depois de gravado.
+
+A chave é nova, então a primeira versão publicada com ela ainda exige uma
+**desinstalação** do 2.0.4. Da versão seguinte em diante, atualiza por cima.
 
 ## Versão anterior (commit 694fb71, sobre 3460135)
 

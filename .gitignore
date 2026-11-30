@@ -1,5 +1,6 @@
 apk/build/
 apk/debug.keystore
 apk/release.keystore
+apk/LEIA-KEYSTORE.txt
 *.apk
 *.jks
