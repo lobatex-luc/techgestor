@@ -1,5 +1,15 @@
 # Correções aplicadas
 
+## Versão 2.0.5
+
+- **Assinatura fixa.** O APK passou a ser assinado sempre com o mesmo keystore
+  de release, guardado cifrado em `apk/keystore.enc`. A 2.0.5 ainda precisa de
+  uma desinstalação da 2.0.4 (a chave mudou), mas da 2.0.5 em diante as
+  atualizações instalam por cima normalmente.
+- **Build recusa chave trocada.** Depois de assinar, o build compara o SHA-256
+  do certificado com `apk/fingerprint.txt` e apaga o APK se não bater; o
+  workflow também falha quando o secret do keystore está vazio.
+
 ## Versão 2.0.4
 
 - **Versão única.** `techgestor/version.js` é a fonte da versão exibida e a
