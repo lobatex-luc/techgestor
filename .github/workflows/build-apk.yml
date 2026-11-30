@@ -78,7 +78,8 @@ jobs:
         run: |
           set -o pipefail
           chmod +x apk/build-apk.sh
-          bash -x apk/build-apk.sh 2>&1 | tee build.log
+          # sem bash -x: o rastreio imprimiria a senha do keystore no log público
+          bash apk/build-apk.sh 2>&1 | tee build.log
 
       - name: Guardar o log do build
         if: always()

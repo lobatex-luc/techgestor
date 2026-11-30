@@ -117,8 +117,9 @@ echo "== verificação =="
 # gravado em apk/fingerprint.txt para o build recusar uma release com chave trocada.
 FINGERPRINT_FILE="$ROOT/fingerprint.txt"
 if [ -f "$FINGERPRINT_FILE" ]; then
-  EXPECTED="$(tr -d '[:space:]' < "$FINGERPRINT_FILE" | tr 'a-f' 'A-F')"
-  ACTUAL="$("$BT/apksigner" verify --print-certs "$APK_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '[:space:]' | tr 'a-f' 'A-F')"
+  # apksigner imprime hex sem separador; o arquivo usa dois-pontos. Compara só hex.
+  EXPECTED="$(tr -cd '0-9A-Fa-f' < "$FINGERPRINT_FILE" | tr 'a-f' 'A-F')"
+  ACTUAL="$("$BT/apksigner" verify --print-certs "$APK_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -cd '0-9A-Fa-f' | tr 'a-f' 'A-F')"
   if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
     echo "ERRO: assinatura fora da chave esperada." >&2
     echo "  esperado: $EXPECTED" >&2

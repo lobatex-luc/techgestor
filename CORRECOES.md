@@ -41,7 +41,7 @@ não gera mais chave nova:
 - O secret `TECHGESTOR_KEYSTORE_PASSPHRASE` decifra o arquivo e é também a senha
   do keystore e da chave (alias `techgestor`).
 - `apk/fingerprint.txt` guarda o SHA-256 do certificado
-  (`82:A1:3B:D5:…:14:46:73`). Depois de assinar, `build-apk.sh` compara o
+  (`F2:6A:43:08:…:18:85`). Depois de assinar, `build-apk.sh` compara o
   fingerprint do APK com esse arquivo e **apaga o APK e falha** se não bater.
 - O workflow falha antes de compilar quando o secret está vazio ou quando
   `apk/keystore.enc` não existe — nunca mais uma release "só instala em aparelho
