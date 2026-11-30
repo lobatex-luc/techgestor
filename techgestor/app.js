@@ -20,7 +20,9 @@ const S = {
   secrets: {},    // senhas decifradas, só em memória
   saveError: false,
   lastScreen: '',
-  lastActivity: Date.now()
+  lastActivity: Date.now(),
+  backups: null,   // lista de cópias no aparelho (preenchida por app.backup.js)
+  backupDir: ''
 };
 
 function emptyDB() {
@@ -37,6 +39,8 @@ function emptyDB() {
       theme: 'light',
       autoSend: false,
       sendDay: 5,
+      autoBackup: true,      // cópia automática na memória do aparelho
+      lastAutoBackup: 0,     // instante (ms) da última cópia automática
       nextInvoice: 1,
       pin: '',           // legado: só existe até o cofre ser cifrado
       vault: null,       // { v, iter, salt, check }
@@ -71,6 +75,8 @@ function normalize(raw) {
   db.settings.theme = st.theme === 'dark' ? 'dark' : 'light';
   db.settings.autoSend = !!st.autoSend;
   db.settings.sendDay = Math.min(28, Math.max(1, Number(st.sendDay) || 5));
+  db.settings.autoBackup = st.autoBackup !== false;
+  db.settings.lastAutoBackup = Math.max(0, Number(st.lastAutoBackup) || 0);
   db.settings.nextInvoice = Math.max(1, Number(st.nextInvoice) || 1);
   db.onboarded = !!raw.onboarded;
   db.version = DB_VERSION;
@@ -169,6 +175,8 @@ function persist() {
   try {
     localStorage.setItem(DB_KEY, JSON.stringify(DB));
     S.saveError = false;
+    /* app.backup.js grava uma cópia na memória do aparelho, com atraso. */
+    if (typeof scheduleAutoBackup === 'function') scheduleAutoBackup();
   } catch (e) {
     S.saveError = true;
     toast('Não foi possível salvar neste aparelho. Libere espaço antes de continuar.');

@@ -21,9 +21,12 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
@@ -82,6 +85,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(true);
 
         web.addJavascriptInterface(new ShareBridge(), "AndroidShare");
+        web.addJavascriptInterface(new BackupBridge(), "AndroidBackup");
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -147,6 +151,105 @@ public class MainActivity extends Activity {
      * Downloads (o arquivo fica visível para o usuário); antes disso, ou se
      * o MediaStore falhar, grava no cache e serve pelo ShareProvider.
      */
+    /**
+     * Ponte do backup automático (window.AndroidBackup): grava, lista, lê e
+     * apaga as cópias guardadas na memória do aparelho. O app decide quando
+     * copiar; aqui só cuidamos dos arquivos.
+     *
+     * Tudo devolve uma string JSON: {"ok":true,...} ou {"ok":false,"error":"..."}.
+     */
+    private class BackupBridge {
+        private final BackupStore store = new BackupStore(MainActivity.this);
+
+        @JavascriptInterface
+        public String save(String name, String json) {
+            JSONObject res = new JSONObject();
+            try {
+                if (json == null || json.trim().length() < 2) throw new IOException("vazio");
+                String safe = safeBackupName(name);
+                if (!store.write(safe, json)) throw new IOException("gravar");
+                res.put("ok", true);
+                res.put("name", safe);
+                res.put("dir", store.folderLabel());
+                res.put("files", store.list().length());
+                res.put("deleted", store.prune());
+            } catch (Exception e) {
+                putError(res, e.getMessage());
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String list() {
+            JSONObject res = new JSONObject();
+            try {
+                res.put("ok", true);
+                res.put("dir", store.folderLabel());
+                res.put("files", store.list());
+            } catch (Exception e) {
+                putError(res, e.getMessage());
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String read(String name) {
+            JSONObject res = new JSONObject();
+            try {
+                String json = store.read(safeBackupName(name));
+                if (json == null) throw new IOException("nao encontrado");
+                res.put("ok", true);
+                res.put("json", json);
+            } catch (Exception e) {
+                putError(res, e.getMessage());
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String remove(String name) {
+            JSONObject res = new JSONObject();
+            try {
+                if (!store.remove(safeBackupName(name))) throw new IOException("nao encontrado");
+                res.put("ok", true);
+            } catch (Exception e) {
+                putError(res, e.getMessage());
+            }
+            return res.toString();
+        }
+
+        private void putError(JSONObject res, String message) {
+            try {
+                res.put("ok", false);
+                res.put("error", message == null ? "erro" : message);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * O nome vem do JavaScript; só aceita letras, números, ponto, hífen e
+     * sublinhado, sempre com o prefixo das cópias automáticas e .json no fim.
+     * Sem isso, um nome com "../" escaparia da pasta de backups.
+     */
+    private String safeBackupName(String name) {
+        StringBuilder sb = new StringBuilder();
+        String raw = name == null ? "" : name;
+        for (int i = 0; i < raw.length() && sb.length() < 90; i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '-' || c == '_') {
+                sb.append(c);
+            }
+        }
+        String safe = sb.toString();
+        if (!safe.startsWith(BackupStore.PREFIX)) {
+            safe = BackupStore.PREFIX + (safe.isEmpty() ? "copia" : safe);
+        }
+        if (!safe.endsWith(".json")) safe = safe + ".json";
+        return safe;
+    }
+
     private Uri storeFile(byte[] bytes, String name, String mime) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             OutputStream out = null;

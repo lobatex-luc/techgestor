@@ -225,6 +225,9 @@ function configView() {
   try {
     hasPreimport = !!localStorage.getItem(PREIMPORT_KEY);
   } catch (e) {}
+  const bridgeOn = !!backupBridge();
+  const autoOn = st.autoBackup !== false;
+  const backups = bridgeOn ? backupList() : [];
   const securityState = encrypted
     ? 'PIN definido · senhas cifradas (PBKDF2 + AES-GCM)'
     : st.pin
@@ -298,8 +301,31 @@ function configView() {
     </div>
 
     <div class="card">
-      <div class="section-title"><h2>Backup</h2></div>
-      <p class="hint" style="margin-top:6px">Os dados vivem só neste aparelho. Gere um arquivo de backup e guarde fora dele; para restaurar, importe o mesmo arquivo.</p>
+      <div class="section-title"><h2>Backup automático no celular</h2></div>
+      <div class="setting-row">
+        <div class="sr-main"><strong>Guardar cópias no aparelho</strong><span>Uma cópia a cada 6 horas de uso, mantendo as 5 últimas</span></div>
+        <button class="switch ${autoOn ? 'on' : ''}" data-act="toggle-autobackup" aria-label="Ligar backup automático"${bridgeOn ? '' : ' disabled'}></button>
+      </div>
+      <p class="hint" style="margin-top:8px">${bridgeOn
+        ? `As cópias ficam em <strong>${esc(backupFolder())}</strong>, dentro da memória do aparelho, e as mais antigas são apagadas. Elas não saem do celular: para guardar uma cópia fora dele, use "Exportar backup" abaixo.`
+        : 'O backup automático existe só no aplicativo Android. Aqui no navegador, use "Exportar backup".'}</p>
+      ${bridgeOn ? `<div class="stack" style="margin-top:10px">
+        <button class="btn btn-primary" data-act="backup-now">${ico('arrowDown')} Salvar cópia agora</button>
+      </div>` : ''}
+      ${bridgeOn && backups.length
+        ? `<div class="list" style="margin-top:12px">${backups.map(b => `<div class="li">
+            <div class="avatar">${ico('arrowDown')}</div>
+            <div class="li-main"><strong>${esc(fmtStamp(b.savedAt))}</strong><span>${esc(backupSizeLabel(b.size))}</span></div>
+            <button class="iconbtn sm" data-act="restore-backup" data-id="${esc(b.name)}" aria-label="Restaurar cópia de ${esc(fmtStamp(b.savedAt))}">${ico('back')}</button>
+            <button class="iconbtn sm" data-act="del-backup" data-id="${esc(b.name)}" aria-label="Excluir cópia de ${esc(fmtStamp(b.savedAt))}">${ico('trash')}</button>
+          </div>`).join('')}</div>`
+        : (bridgeOn ? `<p class="hint" style="margin-top:8px">${autoOn ? 'Nenhuma cópia guardada ainda neste aparelho.' : 'Backup automático desligado.'}</p>` : '')}
+      <p class="hint" style="margin-top:8px">As senhas do cofre continuam cifradas nas cópias, com o seu PIN.</p>
+    </div>
+
+    <div class="card">
+      <div class="section-title"><h2>Backup manual</h2></div>
+      <p class="hint" style="margin-top:6px">Gere um arquivo e guarde fora do aparelho (nuvem, computador, e-mail). Para restaurar, importe o mesmo arquivo.</p>
       <div class="stack" style="margin-top:10px">
         <button class="btn btn-primary" data-act="export-data">${ico('arrowUp')} Exportar backup (.json)</button>
         <label class="btn btn-ghost" style="cursor:pointer">${ico('arrowDown')} Importar backup

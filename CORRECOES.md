@@ -1,5 +1,21 @@
 # Correções aplicadas
 
+## Versão 2.0.6
+
+- **Backup automático na memória do celular.** O app grava sozinho uma cópia
+  dos dados a cada 6 horas de uso (e ao abrir, se estiver na hora), guardando as
+  cinco mais recentes. No Android 10+ as cópias ficam visíveis em
+  `Download/TechGestor/backups`; no Android 7–9, na pasta de documentos do app.
+  `apk/src/com/techgestor/app/BackupStore.java` cuida dos arquivos e
+  `techgestor/app.backup.js` decide quando copiar; a ponte é `window.AndroidBackup`.
+- **Restaurar e excluir cópias dentro do app.** Ajustes → Backup automático
+  lista as cópias do aparelho com data e tamanho, permite salvar uma agora,
+  restaurar (com a mesma proteção de desfazer da importação) e apagar.
+- **Nomes de arquivo saneados.** A ponte só aceita letras, números, ponto,
+  hífen e sublinhado, sempre com o prefixo `techgestor-auto-` e `.json`; um nome
+  com `../` não escapa da pasta de backups.
+- O backup manual (exportar/importar `.json`) continua igual.
+
 ## Versão 2.0.5
 
 - **Assinatura fixa.** O APK passou a ser assinado sempre com o mesmo keystore

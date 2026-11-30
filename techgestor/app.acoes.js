@@ -187,21 +187,17 @@ function exportData() {
   }
 }
 
-async function importData(file) {
-  if (!file) return;
-  let raw;
-  try {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object') throw new Error('formato');
-    if (parsed.app && parsed.app !== 'TechGestor') throw new Error('outro app');
-    raw = parsed.data ? parsed.data : parsed;
-    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.clients) || !raw.settings) throw new Error('formato');
-  } catch (e) {
-    toast('Arquivo inválido. Use um backup gerado pelo TechGestor.');
-    return;
-  }
-  if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado (dá para desfazer em Ajustes → Backup).')) return;
+/* Valida o envelope do arquivo e devolve o objeto de dados. Usado tanto pela
+   importação de arquivo quanto pela restauração de uma cópia do aparelho. */
+function readBackupObject(parsed) {
+  if (!parsed || typeof parsed !== 'object') throw new Error('formato');
+  if (parsed.app && parsed.app !== 'TechGestor') throw new Error('outro app');
+  const raw = parsed.data ? parsed.data : parsed;
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.clients) || !raw.settings) throw new Error('formato');
+  return raw;
+}
+
+function applyBackup(raw) {
   try {
     localStorage.setItem(PREIMPORT_KEY, JSON.stringify(DB));
   } catch (e) {}
@@ -213,6 +209,7 @@ async function importData(file) {
   S.shown.clear();
   S.timer = null;
   saveTimer();
+  S.backups = null;
   S.q = {};
   S.month = curMonth();
   S.stack = [{ name: 'inicio' }];
@@ -220,6 +217,20 @@ async function importData(file) {
   persist();
   render();
   toast('Backup restaurado. Desbloqueie o cofre com o PIN do backup.');
+}
+
+async function importData(file) {
+  if (!file) return;
+  let raw;
+  try {
+    const text = await file.text();
+    raw = readBackupObject(JSON.parse(text));
+  } catch (e) {
+    toast('Arquivo inválido. Use um backup gerado pelo TechGestor.');
+    return;
+  }
+  if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado (dá para desfazer em Ajustes → Backup).')) return;
+  applyBackup(raw);
 }
 
 /* ---------------------- ações ---------------------- */
@@ -478,6 +489,38 @@ document.addEventListener('click', ev => {
       break;
     case 'export-data':
       exportData();
+      break;
+    case 'toggle-autobackup':
+      DB.settings.autoBackup = DB.settings.autoBackup === false;
+      persist();
+      render();
+      toast(DB.settings.autoBackup
+        ? 'Backup automático ativado. As cópias ficam na memória do celular.'
+        : 'Backup automático desativado.');
+      break;
+    case 'backup-now': {
+      const res = runAutoBackup(true);
+      if (res && res.ok) {
+        render();
+        toast('Cópia salva em ' + (res.dir || backupFolder()) + '.');
+      } else if (res && res.error === 'sem-dados') {
+        toast('Ainda não há dados para copiar.');
+      } else {
+        toast('Não foi possível salvar a cópia neste aparelho.');
+      }
+      break;
+    }
+    case 'restore-backup':
+      restoreAutoBackup(id);
+      break;
+    case 'del-backup':
+      if (!confirm('Excluir esta cópia do aparelho? Ela não poderá ser restaurada depois.')) break;
+      if (removeAutoBackup(id)) {
+        render();
+        toast('Cópia excluída.');
+      } else {
+        toast('Não foi possível excluir a cópia.');
+      }
       break;
     case 'undo-import': {
       let raw = '';
