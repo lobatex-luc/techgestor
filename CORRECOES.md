@@ -1,5 +1,20 @@
 # Correções aplicadas
 
+## Versão 2.0.7
+
+- **Editar lançamentos de horas.** Toque no lápis ao lado de um lançamento
+  para abrir a edição e mudar data, tempo, descrição e chamado. Serve para
+  fechar um tempo curto no mínimo combinado (ex.: trabalhou 20 min, o mínimo é
+  30 min → 0,5 h) e para corrigir um lançamento feito errado. O valor/hora
+  gravado no lançamento é mantido.
+- **Número do chamado em cada visita.** Cada lançamento aceita um chamado
+  opcional, digitado no lançamento manual ou no cartão do cronômetro. Em
+  retorno ou segunda ida, use o mesmo chamado da primeira visita: cada visita
+  fica com o seu próprio tempo e o comprovante mostra o chamado na linha do
+  serviço (tela, texto e PDF).
+- O chamado também vai no comprovante já salvo (nova cobrança o inclui; os
+  comprovantes pagos continuam fechados) e nos backups, que normalizam o campo.
+
 ## Versão 2.0.6
 
 - **Backup automático na memória do celular.** O app grava sozinho uma cópia

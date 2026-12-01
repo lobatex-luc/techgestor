@@ -109,6 +109,7 @@ function normalize(raw) {
     hours: num(e.hours),
     rate: e.rate == null ? null : num(e.rate),
     description: str(e.description),
+    chamado: str(e.chamado),
     source: e.source === 'timer' ? 'timer' : 'manual'
   }));
 
@@ -200,6 +201,7 @@ function loadTimer() {
     return {
       clientId: str(t.clientId),
       desc: str(t.desc) || 'Serviço técnico',
+      chamado: str(t.chamado),
       acc: Math.max(0, Number(t.acc) || 0),
       startedAt: Number(t.startedAt) || Date.now(),
       running: !!t.running
@@ -402,6 +404,7 @@ function invoiceData(c, mk) {
       return {
         desc: e.description || 'Serviço técnico',
         date: e.date,
+        chamado: str(e.chamado),
         hours: num(e.hours),
         rate,
         value: num(e.hours) * rate
@@ -501,7 +504,7 @@ function receiptText(inv) {
   lines.push('');
   lines.push('SERVIÇOS');
   (inv.items || []).forEach(i => {
-    lines.push('- ' + fmtDate(i.date) + ' · ' + i.desc + ' · ' + hnum(i.hours) + ' h × ' + money(i.rate) + ' = ' + money(i.value));
+    lines.push('- ' + fmtDate(i.date) + ' · ' + i.desc + (i.chamado ? ' · chamado ' + i.chamado : '') + ' · ' + hnum(i.hours) + ' h × ' + money(i.rate) + ' = ' + money(i.value));
   });
   if (!(inv.items || []).length) lines.push('- Nenhum serviço lançado.');
   if ((inv.partItems || []).length) {

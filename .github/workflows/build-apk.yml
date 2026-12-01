@@ -106,8 +106,9 @@ jobs:
             Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
             No primeiro uso o app pede seus dados e o PIN do cofre.
 
-            Novidade desta versão: backup automático na memória do celular, com as 5 cópias mais
-            recentes guardadas em Download/TechGestor/backups e restauração em Ajustes.
+            Novidade desta versão: dá para editar qualquer lançamento de horas (data, tempo,
+            descrição e chamado) e cada visita aceita o número do chamado, para ligar retornos e
+            segundas idas ao chamado da primeira ida. O chamado aparece no comprovante.
 
             Esta versão também corrige: cofre de senhas cifrado com o PIN (PBKDF2 + AES-GCM),
             valores/hora e preços de peças congelados em cada lançamento, cronômetro que sobrevive

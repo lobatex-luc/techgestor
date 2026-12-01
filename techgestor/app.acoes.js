@@ -6,7 +6,7 @@ function view(sc) {
     case 'clientes': return clientsView();
     case 'cliente': return clientView(sc.id);
     case 'clienteForm': return clientFormView(sc.id);
-    case 'horasForm': return hoursFormView(sc.clientId);
+    case 'horasForm': return hoursFormView(sc.clientId, sc.entryId);
     case 'estoque': return stockView();
     case 'item': return itemView(sc.id);
     case 'itemForm': return itemFormView(sc.id);
@@ -65,13 +65,15 @@ function backTo(tab) {
 /* ---------------------- cronômetro ---------------------- */
 function startTimer(clientId) {
   const input = document.getElementById('timerDesc');
+  const chamadoEl = document.getElementById('timerChamado');
   const desc = (input && input.value.trim()) || 'Serviço técnico';
+  const chamado = chamadoEl ? chamadoEl.value.trim() : (S.timer ? S.timer.chamado || '' : '');
   if (S.timer && S.timer.clientId !== clientId) {
     S.timer = null;
     toast('O cronômetro anterior foi descartado.');
   }
   const acc = S.timer && S.timer.clientId === clientId ? S.timer.acc : 0;
-  S.timer = { clientId, desc, acc, startedAt: Date.now(), running: true };
+  S.timer = { clientId, desc, chamado, acc, startedAt: Date.now(), running: true };
   saveTimer();
   render();
 }
@@ -100,6 +102,7 @@ function stopTimer(clientId) {
     hours,
     rate: rateOf(clientId),
     description: S.timer.desc || 'Serviço técnico',
+    chamado: S.timer.chamado || '',
     source: 'timer'
   });
   S.timer = null;
@@ -291,6 +294,12 @@ document.addEventListener('click', ev => {
     case 'new-hours':
       push({ name: 'horasForm', clientId: id });
       break;
+    case 'edit-entry': {
+      const e = DB.entries.find(x => x.id === id);
+      if (!e) break;
+      push({ name: 'horasForm', clientId: e.clientId, entryId: e.id });
+      break;
+    }
     case 'del-entry': {
       const e = DB.entries.find(x => x.id === id);
       if (!e || !confirm('Excluir este lançamento de horas?')) break;
@@ -676,19 +685,28 @@ document.addEventListener('submit', async ev => {
   if (kind === 'horas') {
     const hours = num(data.hours);
     if (!id || hours <= 0) return toast('Informe as horas trabalhadas.');
-    DB.entries.push({
-      id: uid('entry'),
-      clientId: id,
+    const entryId = form.dataset.entry || '';
+    const payload = {
       date: text(data.date) || todayISO(),
       hours,
-      rate: rateOf(id),
       description: text(data.description) || 'Serviço técnico',
-      source: 'manual'
-    });
+      chamado: text(data.chamado)
+    };
+    const cur = entryId ? DB.entries.find(x => x.id === entryId) : null;
+    if (cur) {
+      Object.assign(cur, payload);
+    } else {
+      DB.entries.push(Object.assign({
+        id: uid('entry'),
+        clientId: id,
+        rate: rateOf(id),
+        source: 'manual'
+      }, payload));
+    }
     persist();
     S.stack.pop();
     render();
-    toast(`${hnum(hours)} h lançadas.`);
+    toast(cur ? `Lançamento atualizado: ${hnum(hours)} h.` : `${hnum(hours)} h lançadas.`);
     return;
   }
 

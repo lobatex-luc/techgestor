@@ -196,7 +196,7 @@ function receiptPdf(inv) {
       txt(lines[i], PDF_M, 10.5, true, 0);
       space(14);
     }
-    txt(fmtDate(it.date) + '  ·  ' + hnum(it.hours) + ' h × ' + money(it.rate), PDF_M, 9, false, 0.42);
+    txt(fmtDate(it.date) + '  ·  ' + hnum(it.hours) + ' h × ' + money(it.rate) + (it.chamado ? '  ·  chamado ' + it.chamado : ''), PDF_M, 9, false, 0.42);
     space(16);
   });
 

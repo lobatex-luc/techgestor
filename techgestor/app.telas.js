@@ -204,6 +204,7 @@ function clientView(id) {
         <strong id="timerClock">${clock}</strong>
       </div>
       <input class="input" id="timerDesc" placeholder="Descrição do serviço" value="${esc(mine ? mine.desc : '')}">
+      <input class="input" id="timerChamado" style="margin-top:8px" placeholder="Nº do chamado (opcional)" value="${esc(mine ? mine.chamado || '' : '')}">
       <div class="timer-actions">${timerButtons}</div>
       <p class="hint" style="margin-top:8px">O cronômetro continua contando mesmo se o app for fechado.</p>
     </div>
@@ -218,12 +219,13 @@ function clientView(id) {
           <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('clock')}</div>
           <div class="entry-main">
             <strong>${esc(e.description || 'Serviço')}</strong>
-            <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}</span>
+            <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}${e.chamado ? ' · chamado ' + esc(e.chamado) : ''}</span>
           </div>
           <div class="entry-end">
             <strong>${money(num(e.hours) * entryRate(e))}</strong>
             <span>${hnum(e.hours)} h</span>
           </div>
+          <button class="mini-del" data-act="edit-entry" data-id="${e.id}" aria-label="Editar lançamento">${ico('edit')}</button>
           <button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button>
         </div>`).join('') : emptyBox('Nenhuma hora em ' + monthLabel(mk), 'Use o cronômetro ou lance as horas manualmente.')}
     </div>
@@ -278,24 +280,28 @@ function clientFormView(id) {
   return shell({ title: c ? 'Editar cliente' : 'Novo cliente', back: true }, content);
 }
 
-function hoursFormView(clientId) {
+function hoursFormView(clientId, entryId) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Lançar horas', back: true }, emptyBox('Cliente não encontrado', ''));
+  const e = entryId ? DB.entries.find(x => x.id === entryId && x.clientId === clientId) : null;
   const content = `
     <div class="card">
       <div class="kpis">
         <div><span>Cliente</span><strong style="font-size:14px">${esc(c.name)}</strong></div>
-        <div><span>Valor/hora</span><strong>${money(c.rate)}</strong></div>
+        <div><span>Valor/hora</span><strong>${money(e ? entryRate(e) : c.rate)}</strong></div>
       </div>
     </div>
-    <form class="form" data-form="horas" data-id="${c.id}">
-      <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${todayISO()}" required></label>
-      ${field('Horas', 'hours', '', 'type="number" step="0.25" min="0.25" inputmode="decimal" required placeholder="2,5"')}
-      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required></textarea></label>
+    <form class="form" data-form="horas" data-id="${c.id}" data-entry="${e ? e.id : ''}">
+      <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${e ? esc(e.date) : todayISO()}" required></label>
+      ${field('Horas', 'hours', e ? String(num(e.hours)) : '', 'type="number" step="0.25" min="0.25" inputmode="decimal" required placeholder="2,5"')}
+      <p class="hint" style="margin-top:-4px">Meia hora é 0,5. Para fechar um tempo curto no mínimo combinado (ex.: 20 min → 30 min), ajuste aqui.</p>
+      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(e ? e.description : '')}</textarea></label>
+      ${field('Nº do chamado (opcional)', 'chamado', e ? e.chamado : '', 'placeholder="Ex.: 2014785"')}
+      <p class="hint" style="margin-top:-4px">Em retorno ou segunda ida, use o mesmo chamado da primeira visita. Cada visita fica com o seu próprio tempo.</p>
       <div class="form-actions">
-        <button class="btn btn-primary btn-lg" type="submit">${ico('check')} Lançar horas</button>
+        <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${e ? 'Salvar alteração' : 'Lançar horas'}</button>
       </div>
       <p class="hint center">O valor é calculado com o valor/hora do cliente no momento do lançamento.</p>
     </form>`;
-  return shell({ title: 'Lançar horas', subtitle: c.name, back: true }, content);
+  return shell({ title: e ? 'Editar lançamento' : 'Lançar horas', subtitle: c.name, back: true }, content);
 }
