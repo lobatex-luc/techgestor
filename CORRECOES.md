@@ -1,5 +1,15 @@
 # Correções aplicadas
 
+## Versão 2.1.0
+
+- Cada visita pode registrar chegada, saída e minutos trabalhados. O tempo
+  cobrado pode ser ajustado separadamente para aplicar o mínimo combinado.
+- Em **Horas e serviços**, **Editar** altera a visita selecionada. **Duplicar
+  para retorno** abre uma nova visita do mesmo cliente com o chamado e a
+  descrição preenchidos. O retorno guarda seu vínculo com a visita original.
+- Android permite capturas nas telas de atendimento. O cofre e as telas de
+  configuração do PIN continuam protegidos.
+
 ## Versão 2.0.9
 
 - Excluir uma peça do estoque preserva as saídas já registradas e seus

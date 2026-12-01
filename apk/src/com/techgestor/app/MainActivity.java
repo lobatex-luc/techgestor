@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
     private static final String ORIGIN = "https://techgestor.local/";
     private static final int OPEN_BACKUP = 1;
     private WebView web;
+    private int screenRequest;
     private ValueCallback<Uri[]> backupSelection;
 
     private static final Map<String, String> MIME = new HashMap<>();
@@ -75,8 +76,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setStatusBar();
-        /* Senhas ficam na tela: nada de captura de tela nem miniatura no
-           seletor de apps recentes. */
+        // Começa protegido até a primeira tela pública terminar de desenhar.
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
 
         web = new WebView(this);
@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
         s.setTextZoom(100);
         s.setMediaPlaybackRequiresUserGesture(true);
 
+        web.addJavascriptInterface(new PrivacyBridge(), "AndroidPrivacy");
         web.addJavascriptInterface(new ShareBridge(), "AndroidShare");
         web.addJavascriptInterface(new BackupBridge(), "AndroidBackup");
 
@@ -119,7 +120,9 @@ public class MainActivity extends Activity {
                             }
                         })
                         .create();
-                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                if ((getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
                 dialog.show();
                 return true;
             }
@@ -183,6 +186,53 @@ public class MainActivity extends Activity {
         ValueCallback<Uri[]> callback = backupSelection;
         backupSelection = null;
         if (callback != null) callback.onReceiveValue(file == null ? null : new Uri[]{file});
+    }
+
+    private class PrivacyBridge {
+        @JavascriptInterface
+        public void setProtected(final boolean protect, final int request) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (web == null) return;
+                    screenRequest = request;
+                    if (protect) {
+                        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                        web.evaluateJavascript("window.techGestorScreenProtected(" + request + ")", null);
+                        return;
+                    }
+                    // Aguarda a troca de conteúdo antes de liberar a captura.
+                    web.postVisualStateCallback(request, new WebView.VisualStateCallback() {
+                        @Override
+                        public void onComplete(long ignored) {
+                            if (web == null) return;
+                            final WebView visible = web;
+                            visible.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
+                                private boolean drawn;
+                                @Override
+                                public void onDraw() {
+                                    if (drawn) return;
+                                    drawn = true;
+                                    final android.view.ViewTreeObserver.OnDrawListener listener = this;
+                                    visible.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (visible.getViewTreeObserver().isAlive()) {
+                                                visible.getViewTreeObserver().removeOnDrawListener(listener);
+                                            }
+                                            if (web == visible && screenRequest == request) {
+                                                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                            visible.invalidate();
+                        }
+                    });
+                }
+            });
+        }
     }
 
     /**
