@@ -1,8 +1,10 @@
 name: Build APK
 
-# Gera o APK do TechGestor e o anexa à release quando uma tag v* é enviada.
+# Publica o APK assinado quando uma nova versão chega à main.
 on:
   push:
+    branches: [main]
+    paths: [VERSION]
     tags: ['v*']
   workflow_dispatch:
 
@@ -40,6 +42,9 @@ jobs:
           js="$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" techgestor/version.js | head -1)"
           test -n "$v"
           test "$v" = "$js"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "v$v"
+          fi
           echo "versão $v confere em VERSION e version.js"
 
       - name: Verificar sintaxe dos scripts
@@ -96,20 +101,15 @@ jobs:
           path: TechGestor-${{ steps.version.outputs.name }}.apk
 
       - name: Anexar o APK à release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
           files: TechGestor-${{ steps.version.outputs.name }}.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: true
           body: |
-            APK oficial do TechGestor (Android 7+), assinado sempre com a mesma chave —
-            as próximas versões instalam por cima desta sem desinstalar.
-            Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` abaixo e abra no celular, permitindo instalar de fontes desconhecidas.
-            No primeiro uso o app pede seus dados e o PIN do cofre.
-
-            Novidade desta versão: dá para editar qualquer lançamento de horas (data, tempo,
-            descrição e chamado) e cada visita aceita o número do chamado, para ligar retornos e
-            segundas idas ao chamado da primeira ida. O chamado aparece no comprovante.
-
-            Esta versão também corrige: cofre de senhas cifrado com o PIN (PBKDF2 + AES-GCM),
-            valores/hora e preços de peças congelados em cada lançamento, cronômetro que sobrevive
-            ao fechamento do app, backup/importação em JSON e cópia de e-mail sem laço infinito.
+            Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` em Assets.
+            O APK oficial é assinado com a chave de release do TechGestor e pode ser instalado
+            sobre a versão anterior com a mesma assinatura, preservando os dados do aparelho.

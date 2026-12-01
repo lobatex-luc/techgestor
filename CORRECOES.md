@@ -1,5 +1,15 @@
 # Correções aplicadas
 
+## Versão 2.0.8
+
+- O Android exibe a confirmação ao excluir clientes e em outras ações que
+  pedem confirmação. Se o cadastro não puder ser gravado, a exclusão do
+  cliente é cancelada e o app exibe o erro.
+- A importação manual de backup abre o seletor de arquivos do Android.
+- A edição aceita valores produzidos pelo cronômetro, como 0,33 h. Uma
+  tentativa de lançamento cedo demais mantém a contagem, e mudanças na
+  descrição e no número do chamado ficam salvas.
+
 ## Versão 2.0.7
 
 - **Editar lançamentos de horas.** Toque no lápis ao lado de um lançamento
