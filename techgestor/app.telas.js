@@ -66,12 +66,12 @@ function clientRow(c) {
 
 function dashboardView() {
   const mk = S.month;
-  const per = DB.clients.map(c => ({ c, h: hoursOf(c.id, mk), parts: partsOf(c.id, mk), total: totalFor(c.id, mk) }));
+  const per = DB.clients.filter(c => !c.archived).map(c => ({ c, h: hoursOf(c.id, mk), parts: partsOf(c.id, mk), total: totalFor(c.id, mk) }));
   const active = per.filter(x => x.total > 0);
   const hours = sum(active, x => x.h);
   const parts = sum(active, x => x.parts);
-  const total = sum(active, x => x.total);
-  const low = DB.items.filter(i => i.qty <= i.minQty);
+  const fin = monthFinance(mk);
+  const low = DB.items.filter(i => !i.archived && i.qty <= i.minQty);
   const first = DB.clients.length === 0;
 
   const setupAlert = !payConfigured() ? `<button class="alert info" data-act="config" style="border:0;text-align:left;width:100%;cursor:pointer">
@@ -97,10 +97,10 @@ function dashboardView() {
     ${monthBar()}
     <section class="hero">
       <span class="hero-kicker">${ico('wallet')} Total a receber</span>
-      <strong class="hero-value">${money(total)}</strong>
+      <strong class="hero-value">${money(fin.pending)}</strong>
       <div class="hero-foot">
-        <span>${monthLabel(mk)}</span>
-        <span>${hnum(hours)} h · ${active.length} cliente${active.length === 1 ? '' : 's'}</span>
+        <span>${monthLabel(mk)} · faturado ${money(fin.billed)}</span>
+        <span>recebido ${money(fin.received)}</span>
       </div>
     </section>
     ${reminder}
@@ -137,20 +137,28 @@ function dashboardView() {
 
 /* ---------------------- tela: clientes ---------------------- */
 function clientsView() {
+  const showArch = !!S.q.showArchived;
   S.listRender = () => {
     const q = (S.q.clientes || '').toLowerCase();
-    const list = DB.clients.filter(c => !q || [c.name, c.email, c.phone, c.doc].join(' ').toLowerCase().includes(q));
-    if (!list.length) return emptyBox('Nenhum cliente encontrado', 'Toque no botão + para cadastrar um novo cliente.');
+    const list = DB.clients
+      .filter(c => (showArch ? c.archived : !c.archived))
+      .filter(c => !q || [c.name, c.email, c.phone, c.doc].join(' ').toLowerCase().includes(q));
+    if (!list.length) return emptyBox(showArch ? 'Nenhum cliente arquivado' : 'Nenhum cliente encontrado', showArch ? 'Clientes arquivados mantêm todo o histórico.' : 'Toque no botão + para cadastrar um novo cliente.');
     return list.map(c => clientRow(c)).join('');
   };
+  const activeCount = DB.clients.filter(c => !c.archived).length;
   const content = `
+    <div class="btnrow" style="margin-bottom:8px">
+      <button class="btn btn-sm ${showArch ? 'btn-soft' : 'btn-ghost'}" data-act="toggle-archived">${ico('users')} ${showArch ? 'Voltar aos ativos' : 'Ver arquivados'}</button>
+      ${showArch ? `<span class="hint">${DB.clients.filter(c => c.archived).length} arquivado(s)</span>` : ''}
+    </div>
     <div class="searchbar">
       ${ico('search')}
       <input id="searchInput" data-key="clientes" aria-label="Buscar cliente" placeholder="Buscar por nome, e-mail ou CPF/CNPJ" value="${esc(S.q.clientes || '')}" autocomplete="off">
     </div>
     <div class="list" id="listHost">${S.listRender()}</div>
     <button class="fab" data-act="new-client" aria-label="Novo cliente">${ico('plus')}</button>`;
-  return shell({ title: 'Clientes', subtitle: `${DB.clients.length} cadastrado${DB.clients.length === 1 ? '' : 's'}`, actions: themeBtn() + confBtn() }, content);
+  return shell({ title: showArch ? 'Clientes arquivados' : 'Clientes', subtitle: `${showArch ? DB.clients.filter(c => c.archived).length : activeCount} ${showArch ? 'arquivado' : 'ativo'}${(showArch ? DB.clients.filter(c => c.archived).length : activeCount) === 1 ? '' : 's'}`, actions: themeBtn() + confBtn() }, content);
 }
 
 function clientView(id) {
@@ -167,21 +175,27 @@ function clientView(id) {
   const hoursValue = hoursValueOf(id, mk);
   const parts = partsOf(id, mk);
   const total = hoursValue + parts;
+  const invs = DB.invoices.filter(i => i.clientId === id && i.month === mk && invoicePayStatus(i) !== 'cancelado');
+  const received = round2(sum(invs, i => invoiceReceived(i)));
+  const pending = round2(Math.max(0, round2(sum(invs, i => num(i.total))) - received) + unbilledTotal(id, mk));
   const mine = S.timer && S.timer.clientId === id ? S.timer : null;
   const clock = fmtClock(mine ? timerElapsed() : 0);
   const timerButtons = mine && mine.running
     ? `<button class="btn btn-soft" data-act="timer-pause">${ico('pause')} Pausar</button>
-       <button class="btn btn-danger-ghost" data-act="timer-stop" data-id="${c.id}">${ico('stop')} Parar e lançar</button>`
+       <button class="btn btn-danger-ghost" data-act="timer-stop" data-id="${c.id}">${ico('stop')} Parar e lançar</button>
+       <button class="btn btn-ghost" data-act="timer-cancel">${ico('trash')} Cancelar</button>`
     : mine && mine.acc > 0
       ? `<button class="btn btn-primary" data-act="timer-start" data-id="${c.id}">${ico('play')} Retomar</button>
-         <button class="btn btn-danger-ghost" data-act="timer-stop" data-id="${c.id}">${ico('stop')} Parar e lançar</button>`
+         <button class="btn btn-danger-ghost" data-act="timer-stop" data-id="${c.id}">${ico('stop')} Parar e lançar</button>
+         <button class="btn btn-ghost" data-act="timer-cancel">${ico('trash')} Cancelar</button>`
       : `<button class="btn btn-primary" data-act="timer-start" data-id="${c.id}">${ico('play')} Iniciar cronômetro</button>`;
 
   const content = `
+    ${c.archived ? `<div class="alert warn">${ico('alert')}<div><strong>Cliente arquivado</strong><span>O histórico está preservado, mas ele não recebe novos atendimentos nem aparece nas listas.</span></div></div>` : ''}
     <div class="card profile">
       <div class="avatar lg">${initials(c.name)}</div>
       <h2>${esc(c.name)}</h2>
-      <span class="badge">${esc(c.doc || 'Sem documento')}</span>
+      <span class="badge">${esc(c.doc || 'Sem documento')}</span>${c.archived ? ' <span class="badge warn">Arquivado</span>' : ''}
       <div class="contact">
         ${c.email ? `<a class="contact-row" href="mailto:${esc(c.email)}">${ico('mail')}<span>${esc(c.email)}</span></a>` : ''}
         ${c.phone ? `<a class="contact-row" href="tel:${esc((c.phone || '').replace(/\D/g, ''))}">${ico('phone')}<span>${esc(c.phone)}</span></a>` : ''}
@@ -193,10 +207,11 @@ function clientView(id) {
     ${monthBar()}
 
     <div class="card kpis">
-      <div><span>Horas</span><strong>${hnum(hours)} h</strong></div>
-      <div><span>Valor/hora</span><strong>${money(c.rate)}</strong></div>
-      <div><span>Total</span><strong class="accent">${money(total)}</strong></div>
+      <div><span>Horas</span><strong>${fmtMinutes(num(hours) * 60)}</strong></div>
+      <div><span>Recebido</span><strong>${money(received)}</strong></div>
+      <div><span>A receber</span><strong class="accent">${money(pending)}</strong></div>
     </div>
+    <p class="hint">Previsto em ${monthLabel(mk)}: ${money(total)} · valor/hora ${money(c.rate)}</p>
 
     <div class="card">
       <div class="timer-head">
@@ -211,26 +226,29 @@ function clientView(id) {
 
     <div class="section-title">
       <h2>Horas e serviços</h2>
-      <button class="linkbtn" data-act="new-hours" data-id="${c.id}">+ lançar manual</button>
+      ${c.archived ? '' : `<button class="linkbtn" data-act="new-hours" data-id="${c.id}">+ lançar manual</button>`}
     </div>
     <div class="list">
-      ${entries.length ? entries.map(e => `
+      ${entries.length ? entries.map(e => {
+        const locked = entryLocked(e);
+        return `
         <div class="entry visit-entry">
           <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('clock')}</div>
           <div class="entry-main">
-            <strong>${esc(e.description || 'Serviço')}</strong>
+            <strong>${esc(e.description || 'Serviço')}${locked ? ' <span class="badge ok">quitado</span>' : ''}</strong>
             <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}${e.chamado ? ' · chamado ' + esc(e.chamado) : ''}</span>
             <span>${esc(visitSummary(e))}</span>
           </div>
           <div class="entry-end">
             <strong>${money(entryValue(e))}</strong>
-            <span>${hnum(e.hours)} h</span>
+            <span>${fmtMinutes(billedMinutes(e))}</span>
           </div>
           <div class="visit-actions">
-          <button class="btn btn-sm btn-ghost" data-act="edit-entry" data-id="${e.id}" aria-label="Editar lançamento">${ico('edit')} Editar</button>
+          ${locked ? '<span class="hint">Pago — estorne para corrigir</span>' : `<button class="btn btn-sm btn-ghost" data-act="edit-entry" data-id="${e.id}" aria-label="Editar lançamento">${ico('edit')} Editar</button>`}
           <button class="btn btn-sm btn-soft" data-act="return-entry" data-id="${esc(e.id)}">Duplicar para retorno</button>
-          <button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button></div>
-        </div>`).join('') : emptyBox('Nenhuma hora em ' + monthLabel(mk), 'Use o cronômetro ou lance as horas manualmente.')}
+          ${locked ? '' : `<button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button>`}</div>
+        </div>`;
+      }).join('') : emptyBox('Nenhuma hora em ' + monthLabel(mk), 'Use o cronômetro ou lance as horas manualmente.')}
     </div>
 
     ${moves.length ? `
@@ -251,8 +269,11 @@ function clientView(id) {
       <button class="btn btn-primary" data-act="preview" data-id="${c.id}">${ico('receipt')} Comprovante de ${monthShort(mk)}</button>
       <div class="btnrow">
         <button class="btn btn-ghost" data-act="edit-client" data-id="${c.id}">${ico('edit')} Editar</button>
-        <button class="btn btn-danger-ghost" data-act="del-client" data-id="${c.id}">${ico('trash')} Excluir</button>
+        ${c.archived
+          ? `<button class="btn btn-primary" data-act="unarchive-client" data-id="${c.id}">${ico('check')} Reativar</button>`
+          : `<button class="btn btn-soft" data-act="archive-client" data-id="${c.id}">${ico('box')} Arquivar</button>`}
       </div>
+      <button class="btn btn-danger-ghost" data-act="del-client" data-id="${c.id}">${ico('trash')} Excluir definitivamente</button>
     </div>`;
 
   return shell({
@@ -274,6 +295,8 @@ function clientFormView(id) {
       ${field('CPF / CNPJ', 'doc', c ? c.doc : '', 'placeholder="000.000.000-00"')}
       ${field('Endereço', 'address', c ? c.address : '', 'placeholder="Rua, número – cidade/UF"')}
       ${field('Valor da hora (R$)', 'rate', c ? c.rate : defaultRate, 'type="number" step="0.01" min="0" inputmode="decimal" required placeholder="125,00"')}
+      ${field('Tempo mínimo cobrado (min)', 'minMinutes', c && c.minMinutes ? c.minMinutes : '', 'type="number" min="0" step="1" inputmode="numeric" placeholder="0 = usar o mínimo geral"')}
+      <p class="hint">Se o atendimento durar menos que isso, o tempo cobrado é completado; o tempo trabalhado continua registrado.</p>
       <label class="field"><span>Observações</span><textarea class="input" name="notes" placeholder="Equipamentos, combinados, preferências...">${esc(c ? c.notes : '')}</textarea></label>
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${c ? 'Salvar alterações' : 'Cadastrar cliente'}</button>
@@ -289,34 +312,72 @@ function hoursFormView(clientId, entryId, copyId) {
   const e = entryId ? DB.entries.find(x => x.id === entryId && x.clientId === clientId) : null;
   const original = copyId ? DB.entries.find(x => x.id === copyId && x.clientId === clientId) : null;
   const template = e || original;
-  const minutes = 'type="number" min="0.01" step="0.01" required inputmode="decimal"';
+  if (e && entryLocked(e)) {
+    return shell({ title: 'Editar lançamento', back: true }, emptyBox('Atendimento já quitado', 'Estorne o pagamento do comprovante para poder alterar este atendimento.'));
+  }
+  const min = minMinutesFor(clientId);
+  const worked = e ? (e.workedMinutes != null ? e.workedMinutes : Math.round(billedMinutes(e))) : '';
+  const billed = e ? billedMinutes(e) : '';
+  const autoBilled = e ? Math.max(num(worked), min) : 0;
+  const manualBill = e && num(billed) !== autoBilled;
+  const minutes = 'type="number" min="0" step="1" required inputmode="numeric"';
   const content = `
     <div class="card">
       <div class="kpis">
         <div><span>Cliente</span><strong style="font-size:14px">${esc(c.name)}</strong></div>
         <div><span>Valor/hora</span><strong>${money(e ? entryRate(e) : c.rate)}</strong></div>
+        <div><span>Mínimo</span><strong>${min ? fmtMinutes(min) : '—'}</strong></div>
       </div>
     </div>
-    <form class="form" data-form="horas" data-manual-bill="${e && e.workedMinutes != null && e.workedMinutes !== billedMinutes(e) ? '1' : ''}" data-id="${c.id}" data-entry="${e ? e.id : ''}">
+    <form class="form" data-form="horas" data-manual-bill="${manualBill ? '1' : ''}" data-min="${min}" data-id="${c.id}" data-entry="${e ? e.id : ''}">
       <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${e ? esc(e.date) : todayISO()}" required></label>
       <div class="formgrid">
         ${field('Chegada', 'arrival', e && e.arrival, 'type="time"')}
         ${field('Saída', 'departure', e && e.departure, 'type="time"')}
       </div>
-      <p class="hint">Os horários calculam os minutos trabalhados. Uma saída anterior à chegada conta como dia seguinte.</p>
+      <p class="hint">Os horários calculam os minutos trabalhados. Saída antes da chegada conta como dia seguinte e pede confirmação.</p>
       <div class="formgrid">
-        ${field('Tempo trabalhado (min)', 'workedMinutes', e ? (e.workedMinutes ?? billedMinutes(e)) : '', minutes)}
-        ${field('Tempo cobrado (min)', 'billedMinutes', e ? billedMinutes(e) : '', minutes)}
+        ${field('Tempo trabalhado (min)', 'workedMinutes', worked, 'type="number" min="1" step="1" required inputmode="numeric"')}
+        ${field('Tempo cobrado (min)', 'billedMinutes', billed, minutes)}
       </div>
-      <p class="hint">Para cobrar o mínimo combinado, ajuste o tempo cobrado. Exemplo: 20 minutos trabalhados e 30 cobrados.</p>
+      <p class="hint">${min ? `O mínimo de ${fmtMinutes(min)} é aplicado automaticamente quando você usa os horários.` : 'Sem tempo mínimo configurado.'} Para retorno em garantia ou cortesia, deixe o tempo cobrado em 0 e escolha o motivo.</p>
+      <label class="field"><span>Sem cobrança (motivo)</span><select class="input" name="freeReason">
+        <option value="" ${!e || !e.freeReason ? 'selected' : ''}>Cobrar normalmente</option>
+        <option value="garantia" ${e && e.freeReason === 'garantia' ? 'selected' : ''}>Retorno em garantia</option>
+        <option value="cortesia" ${e && e.freeReason === 'cortesia' ? 'selected' : ''}>Cortesia</option>
+        <option value="gratuito" ${e && e.freeReason === 'gratuito' ? 'selected' : ''}>Atendimento gratuito</option>
+      </select></label>
       <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(template ? template.description : '')}</textarea></label>
       ${field('Nº do chamado (opcional)', 'chamado', template ? template.chamado : '', 'placeholder="Ex.: 2014785"')}
+      ${field('Justificativa (quando os horários não batem)', 'billNote', e ? e.billNote || '' : '', 'placeholder="Ex.: pausa para almoço, ajuste combinado com o cliente"')}
       <p class="hint" style="margin-top:-4px">${original ? 'Retorno vinculado à visita de ' + fmtDate(original.returnDate || original.date) + '.' : 'O número do chamado aparece no comprovante.'}</p>
       ${e && e.workedMinutes == null ? '<p class="hint">Este registro antigo guardava apenas as horas cobradas. Confira o tempo trabalhado antes de salvar.</p>' : ''}
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${e ? 'Salvar alteração' : 'Lançar horas'}</button>
       </div>
-      <p class="hint center">O valor é calculado com o valor/hora do cliente no momento do lançamento.</p>
+      <p class="hint center">O valor usa os minutos cobrados e o valor/hora do cliente no momento do lançamento.</p>
     </form>`;
   return shell({ title: e ? 'Editar lançamento' : original ? 'Registrar retorno' : 'Lançar horas', subtitle: c.name, back: true }, content);
+}
+
+/* Base ilegível: nada é sobrescrito até o usuário decidir. */
+function recoveryView() {
+  const content = `
+    <div class="vault-hero" style="padding:10px 8px 0">
+      <div class="vault-lock">${ico('alert')}</div>
+      <h2>Dados não puderam ser lidos</h2>
+      <p>${esc(LOAD_ERROR)}</p>
+    </div>
+    <div class="alert danger">${ico('alert')}<div><strong>Gravações bloqueadas</strong><span>O arquivo original continua intacto no aparelho. Exporte-o antes de qualquer outra ação.</span></div></div>
+    <div class="card">
+      <div class="stack">
+        <button class="btn btn-primary" data-act="recovery-export">${ico('arrowUp')} Exportar arquivo original</button>
+        <label class="btn btn-ghost" style="cursor:pointer">${ico('arrowDown')} Importar um backup válido
+          <input id="importFile" type="file" accept="application/json,.json" hidden>
+        </label>
+        <button class="btn btn-danger-ghost" data-act="recovery-reset">${ico('trash')} Apagar e começar do zero</button>
+      </div>
+      <p class="hint" style="margin-top:10px">Importar um backup substitui o arquivo ilegível depois de validar todos os registros. Começar do zero apaga o arquivo atual definitivamente.</p>
+    </div>`;
+  return shell({ title: 'Recuperação de dados', subtitle: 'Nada foi sobrescrito', noNav: true }, content);
 }

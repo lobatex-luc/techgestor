@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.DialogInterface;
@@ -13,6 +15,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
@@ -98,6 +104,8 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new PrivacyBridge(), "AndroidPrivacy");
         web.addJavascriptInterface(new ShareBridge(), "AndroidShare");
         web.addJavascriptInterface(new BackupBridge(), "AndroidBackup");
+        web.addJavascriptInterface(new ClockBridge(), "AndroidClock");
+        web.addJavascriptInterface(new ClipboardBridge(), "AndroidClipboard");
 
         web.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -276,6 +284,51 @@ public class MainActivity extends Activity {
                 }
             });
             return uri != null ? "ok" : "text";
+        }
+    }
+
+    /** Relógio monotônico do Android: imune a ajustes de hora do aparelho. */
+    private class ClockBridge {
+        @JavascriptInterface
+        public long elapsedRealtime() {
+            return SystemClock.elapsedRealtime();
+        }
+    }
+
+    /** Copia a senha marcando o conteúdo como sensível e limpa depois. */
+    private class ClipboardBridge {
+        @JavascriptInterface
+        public String copySensitive(final String text, final int seconds) {
+            try {
+                final ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (manager == null) return "erro";
+                ClipData clip = ClipData.newPlainText("TechGestor", text);
+                /* Android 13+: o sistema oculta a prévia do conteúdo copiado. */
+                if (Build.VERSION.SDK_INT >= 33) {
+                    PersistableBundle extras = new PersistableBundle();
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                    clip.getDescription().setExtras(extras);
+                }
+                manager.setPrimaryClip(clip);
+                final int delay = Math.max(5, seconds) * 1000;
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            if (!manager.hasPrimaryClip() || manager.getPrimaryClip() == null) return;
+                            CharSequence current = manager.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                            if (text.contentEquals(current)) {
+                                if (Build.VERSION.SDK_INT >= 28) manager.clearPrimaryClip();
+                                else manager.setPrimaryClip(ClipData.newPlainText("", ""));
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }, delay);
+                return "ok";
+            } catch (Exception e) {
+                return "erro";
+            }
         }
     }
 

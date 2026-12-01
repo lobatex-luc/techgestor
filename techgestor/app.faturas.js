@@ -62,14 +62,25 @@ function invoiceDoc(c, mk, data, number, status, saved) {
 
 function invoicesView() {
   const mk = S.month;
+  const fin = monthFinance(mk);
   const rows = DB.clients.map(c => {
-    const inv = DB.invoices.find(i => i.clientId === c.id && i.month === mk);
-    if (inv && inv.status === 'pago') {
-      return { c, hours: inv.hours, parts: inv.parts, total: inv.total, inv };
-    }
-    return { c, hours: hoursOf(c.id, mk), parts: partsOf(c.id, mk), total: totalFor(c.id, mk), inv };
-  }).filter(r => r.total > 0 || r.inv);
-  const monthTotal = sum(rows, r => r.total);
+    const invs = DB.invoices
+      .filter(i => i.clientId === c.id && i.month === mk && invoicePayStatus(i) !== 'cancelado')
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    const billed = round2(sum(invs, i => num(i.total)));
+    const received = round2(sum(invs, i => invoiceReceived(i)));
+    const unbilled = unbilledTotal(c.id, mk);
+    return {
+      c,
+      hours: hoursOf(c.id, mk),
+      billed,
+      received,
+      unbilled,
+      open: round2(Math.max(0, billed - received) + unbilled),
+      inv: invs.length ? invs[invs.length - 1] : null,
+      count: invs.length
+    };
+  }).filter(r => (r.count > 0 || !r.c.archived) && (r.open > 0.005 || r.billed > 0.005 || r.count > 0));
   const filter = S.q.invClient || '';
   const target = prevMonth(curMonth());
   const pending = pendingClients(target);
@@ -82,9 +93,9 @@ function invoicesView() {
   const reminder = reminderDue() ? `<div class="alert ok">
       ${ico('mail')}
       <div><strong>Dia ${DB.settings.sendDay}: hora de faturar ${monthLabel(target)}</strong>
-      <span>${pending.length} cliente(s) com serviços no mês passado ainda sem envio.</span></div>
+      <span>${pending.length} cliente(s) com serviços sem comprovante ou pagamento em aberto.</span></div>
     </div>
-    ${missing.length ? `<button class="btn btn-primary btn-lg" data-act="gen-batch">${ico('receipt')} Gerar ${missing.length} comprovante(s) de ${monthShort(target)}</button>` : `<p class="hint center">Todos os comprovantes de ${monthShort(target)} já foram gerados — abra cada um para enviar.</p>`}` : '';
+    ${missing.length ? `<button class="btn btn-primary btn-lg" data-act="gen-batch">${ico('receipt')} Gerar ${missing.length} comprovante(s) de ${monthShort(target)}</button>` : `<p class="hint center">Nenhum comprovante novo a gerar em ${monthShort(target)}. Abra os pendentes para receber ou envie os já gerados.</p>`}` : '';
 
   const content = `
     ${monthBar()}
@@ -92,17 +103,18 @@ function invoicesView() {
 
     <div class="card">
       <div class="section-title"><h2>Comprovantes de ${monthLabel(mk)}</h2><span class="badge info">${rows.length} cliente${rows.length === 1 ? '' : 's'}</span></div>
-      <p class="hint" style="margin-top:4px">Previsto no mês: <strong style="color:var(--text)">${money(monthTotal)}</strong></p>
+      <p class="hint" style="margin-top:4px">A receber no mês: <strong style="color:var(--text)">${money(fin.pending)}</strong></p>
+      <p class="hint">Faturado ${money(fin.billed)} · recebido ${money(fin.received)} · sem comprovante ${money(fin.unbilled)}</p>
       <div style="margin-top:6px">
         ${rows.length ? rows.map(r => `
           <div class="invrow">
             <div class="invrow-main">
               <strong>${esc(r.c.name)}</strong>
-              <span>${hnum(r.hours)} h${r.parts ? ` · peças ${money(r.parts)}` : ''}</span>
+              <span>${fmtMinutes(num(r.hours) * 60)} · faturado ${money(r.billed)} · recebido ${money(r.received)}</span>
             </div>
             <div class="invrow-end">
-              <strong>${money(r.total)}</strong>
-              ${r.inv ? statusBadge(r.inv.status) : '<span class="badge">Não gerado</span>'}
+              <strong>${money(r.open)}</strong>
+              ${r.inv ? statusBadge(invoicePayStatus(r.inv)) : '<span class="badge">Não gerado</span>'}${r.count > 1 ? ` <span class="badge">${r.count} docs</span>` : ''}
             </div>
             <button class="btn btn-sm btn-soft" data-act="preview" data-id="${r.c.id}">Abrir</button>
           </div>`).join('') : `<p class="hint">Nenhuma hora ou peça lançada em ${monthLabel(mk)}.${DB.clients.length ? '' : ' Cadastre um cliente para começar.'}</p>`}
@@ -134,44 +146,83 @@ function invoicesView() {
           <div class="avatar">${ico('receipt')}</div>
           <div class="li-main">
             <strong>${esc(cli ? cli.name : 'Cliente removido')}</strong>
-            <span>${monthLabel(inv.month)} · nº ${esc(inv.number || '—')}${inv.sentAt ? ' · ' + fmtDate(inv.sentAt.slice(0, 10)) : ''}</span>
+            <span>${monthLabel(inv.month)} · nº ${esc(inv.number || '—')}${inv.sentAt ? ' · enviado ' + fmtDate(inv.sentAt.slice(0, 10)) : ''}${invoicePayStatus(inv) === 'parcial' ? ' · recebido ' + money(invoiceReceived(inv)) : ''}</span>
           </div>
-          <div class="li-end"><strong>${money(inv.total)}</strong>${statusBadge(inv.status)}</div>
+          <div class="li-end"><strong>${money(inv.total)}</strong>${statusBadge(invoicePayStatus(inv))}${invoicePayStatus(inv) === 'parcial' ? `<span class="li-sub">falta ${money(invoiceBalance(inv))}</span>` : ''}</div>
         </button>`;
       }).join('') : emptyBox('Nenhum comprovante ainda', 'Abra o comprovante de um mês e envie para gerar o histórico.')}
     </div>`;
   return shell({ title: 'Comprovantes', subtitle: 'Envio e histórico mensal', actions: themeBtn() + confBtn() }, content);
 }
 
+/* Prévia: itens já vinculados ao comprovante aberto + os ainda sem documento. */
+function previewData(inv, c, mk) {
+  const ids = new Set(inv.entryIds || []);
+  const mids = new Set(inv.moveIds || []);
+  return invoiceDataFrom(
+    DB.entries.filter(e => ids.has(e.id) || (!e.invoiceId && e.clientId === c.id && e.date.slice(0, 7) === mk)),
+    DB.moves.filter(m => mids.has(m.id) || (m.type === 'out' && !m.invoiceId && m.clientId === c.id && m.date.slice(0, 7) === mk)),
+    c,
+    DB.items
+  );
+}
+
+function paymentsCard(inv) {
+  if (!inv) return '';
+  if (!inv.payments.length && !inv.cancelledAt && num(inv.total) === 0) return '';
+  const ps = invoicePayStatus(inv);
+  return `<div class="card">
+    <div class="section-title"><h2>Pagamentos</h2>${statusBadge(ps)}</div>
+    <div class="kv"><span>Total do comprovante</span><strong>${money(inv.total)}</strong></div>
+    <div class="kv"><span>Recebido</span><strong>${money(invoiceReceived(inv))}</strong></div>
+    <div class="kv"><span>Saldo a receber</span><strong>${money(invoiceBalance(inv))}</strong></div>
+    ${inv.cancelledAt ? `<div class="kv"><span>Cancelado em</span><strong>${fmtDateTime(inv.cancelledAt)}</strong></div>` : ''}
+    ${inv.cancelReason ? `<p class="hint">${esc(inv.cancelReason)}</p>` : ''}
+    ${(inv.payments || []).map(p => `<div class="kv"><span>${p.type === 'refund' ? 'Estorno' : (p.method || 'Pagamento')} · ${fmtDateTime(p.at)}</span><strong>${money(p.type === 'refund' ? -num(p.amount) : num(p.amount))}</strong></div>${p.note ? `<p class="hint">${esc(p.note)}</p>` : ''}`).join('')}
+  </div>`;
+}
+
 function invoicePreviewView(clientId, mk) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente não encontrado', ''));
-  const inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
-  const paid = !!inv && inv.status === 'pago';
-  const recorded = !!inv && inv.status !== 'pendente';
-  const live = paid ? null : invoiceData(c, mk);
-  const data = recorded ? invoiceSnapshot(inv) : live;
+  const invs = DB.invoices
+    .filter(i => i.clientId === clientId && i.month === mk && invoicePayStatus(i) !== 'cancelado')
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  const open = invs.find(i => ['pendente', 'enviado'].indexOf(invoicePayStatus(i)) >= 0) || null;
+  const inv = open || invs[invs.length - 1] || null;
+  const ps = inv ? invoicePayStatus(inv) : 'pendente';
+  const paid = ps === 'pago';
+  const partial = ps === 'parcial';
+  const data = open ? previewData(open, c, mk) : (inv ? invoiceSnapshot(inv) : invoiceData(c, mk));
   const number = inv ? inv.number : peekNumber();
-  const status = inv ? inv.status : 'pendente';
-  const canSend = (paid ? data : live).total > 0;
-  const shareLabel = paid ? 'Compartilhar comprovante' : recorded ? 'Atualizar e enviar' : 'Enviar comprovante';
+  const unbilled = unbilledTotal(clientId, mk);
+  const hasItems = data.items.length > 0 || data.parts.length > 0;
+  const canSend = hasItems;
+  const shareLabel = paid || partial ? 'Compartilhar comprovante' : open ? 'Atualizar e enviar' : 'Enviar comprovante';
+  const canEditNumber = !inv || ['pendente', 'enviado'].indexOf(ps) >= 0;
   const content = `
-    ${invoiceDoc(recorded ? invoiceClient(inv) : c, mk, data, number, status, recorded ? inv : null)}
-    ${paid ? `<div class="alert ok">${ico('check')}<div><strong>Comprovante pago</strong><span>Este documento está fechado: lançamentos novos ou editados não alteram os valores acima.</span></div></div>` : ''}
+    ${invoiceDoc(inv ? invoiceClient(inv) : c, mk, data, number, ps, inv)}
+    ${paid ? `<div class="alert ok">${ico('check')}<div><strong>Comprovante pago</strong><span>Recebido ${money(invoiceReceived(inv))}. Este documento está fechado: novos atendimentos geram um comprovante complementar.</span></div></div>` : ''}
+    ${partial ? `<div class="alert info">${ico('wallet')}<div><strong>Parcialmente pago</strong><span>Recebido ${money(invoiceReceived(inv))} · falta ${money(invoiceBalance(inv))}.</span></div></div>` : ''}
+    ${unbilled > 0 && !open ? `<div class="alert warn">${ico('alert')}<div><strong>${money(unbilled)} ainda sem comprovante</strong><span>Há atendimentos ou peças novas neste mês. Gere um comprovante complementar.</span></div></div>` : ''}
     <div class="card">
-      ${paid ? '' : `<label class="field"><span>Número do comprovante (opcional)</span>
+      ${canEditNumber ? `<label class="field"><span>Número do comprovante (opcional)</span>
         <input class="input" id="invoiceNumber" value="${esc(number)}" placeholder="Ex.: 0045">
-      </label>`}
+      </label>` : ''}
       <p class="hint" style="margin-top:8px">O envio abre o compartilhamento com o PDF e o texto pronto.${c.email ? ' Destinatário: ' + esc(c.email) + '.' : ' Este cliente não tem e-mail cadastrado — escolha o destinatário ao compartilhar.'}</p>
-      ${recorded && !paid ? '<p class="hint">Atualizar e enviar usa os lançamentos atuais do mês.</p>' : ''}
+      ${open ? '<p class="hint">Atualizar e enviar inclui os lançamentos novos do mês e usa os valores atuais.</p>' : ''}
     </div>
+    ${paymentsCard(inv)}
     <div class="stack">
       <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} ${shareLabel}</button>
       ${canSend ? '' : '<p class="hint center">Não há horas ou peças neste mês para enviar.</p>'}
-      ${inv ? '' : `<button class="btn btn-soft" data-act="save-invoice" data-id="${c.id}" data-month="${mk}">Salvar como pendente</button>`}
-      ${inv && inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
+      ${unbilled > 0 && !open ? `<button class="btn btn-soft" data-act="save-invoice" data-id="${c.id}" data-month="${mk}">${ico('receipt')} Gerar comprovante complementar</button>` : ''}
+      ${!inv && canSend ? `<button class="btn btn-soft" data-act="save-invoice" data-id="${c.id}" data-month="${mk}">Salvar como pendente</button>` : ''}
+      ${inv && !paid && !inv.cancelledAt ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('wallet')} Registrar recebimento</button>` : ''}
+      ${inv && invoiceReceived(inv) > 0.005 ? `<button class="btn btn-ghost" data-act="refund-invoice" data-id="${inv.id}">${ico('back')} Estornar pagamento</button>` : ''}
+      ${inv && !inv.cancelledAt && invoiceReceived(inv) <= 0.005 ? `<button class="btn btn-ghost" data-act="cancel-invoice" data-id="${inv.id}">${ico('alert')} Cancelar comprovante</button>` : ''}
+      ${inv && !inv.payments.length && !inv.cancelledAt ? `<button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>` : ''}
       ${inv ? `<button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante em texto</button>` : ''}
-      ${inv ? `<button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>` : ''}
     </div>
     <p class="hint center">Referência: ${monthLabel(mk)} · os valores ficam gravados no comprovante.</p>`;
   return shell({ title: 'Comprovante', subtitle: `${c.name} · ${monthShort(mk)}`, back: true }, content);
@@ -183,20 +234,80 @@ function invoiceView(id) {
   const c = invoiceClient(inv);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente removido', ''));
   const data = invoiceSnapshot(inv);
+  const ps = invoicePayStatus(inv);
   const content = `
-    ${invoiceDoc(c, inv.month, data, inv.number, inv.status, inv)}
+    ${invoiceDoc(c, inv.month, data, inv.number, ps, inv)}
+    ${paymentsCard(inv)}
     <div class="card">
-      <div class="kv"><span>Status</span><strong>${statusBadge(inv.status)}</strong></div>
+      <div class="kv"><span>Status</span><strong>${statusBadge(ps)}</strong></div>
       <div class="kv"><span>E-mail do cliente</span><strong>${esc((get.client(inv.clientId) || {}).email || 'não cadastrado')}</strong></div>
       <div class="kv"><span>Último envio</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
     </div>
     <div class="stack">
       <button class="btn btn-primary" data-act="open-mail" data-id="${inv.id}">${ico('mail')} Abrir comprovante em PDF</button>
       <button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante em texto</button>
-      ${inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
-      <button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante</button>
+      ${ps !== 'pago' && ps !== 'cancelado' && invoiceBalance(inv) > 0 ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('wallet')} Registrar recebimento</button>` : ''}
+      ${invoiceReceived(inv) > 0.005 ? `<button class="btn btn-ghost" data-act="refund-invoice" data-id="${inv.id}">${ico('back')} Estornar pagamento</button>` : ''}
+      ${ps !== 'cancelado' && invoiceReceived(inv) <= 0.005 ? `<button class="btn btn-ghost" data-act="cancel-invoice" data-id="${inv.id}">${ico('alert')} Cancelar comprovante</button>` : ''}
+      ${!inv.payments.length && !inv.cancelledAt ? `<button class="btn btn-danger-ghost" data-act="del-invoice" data-id="${inv.id}">${ico('trash')} Excluir comprovante sem pagamento</button>` : ''}
+      <button class="btn btn-ghost" data-act="preview" data-id="${inv.clientId}" data-month="${inv.month}">Ver comprovante do cliente</button>
     </div>`;
   return shell({ title: 'Comprovante ' + (inv.number || ''), subtitle: `${c.name} · ${monthLabel(inv.month)}`, back: true }, content);
+}
+
+function paymentFormView(invId) {
+  const inv = get.invoice(invId);
+  if (!inv) return shell({ title: 'Recebimento', back: true }, emptyBox('Comprovante não encontrado', ''));
+  const c = invoiceClient(inv);
+  const balance = invoiceBalance(inv);
+  const unbilled = unbilledTotal(inv.clientId, inv.month);
+  const now = new Date();
+  const local = todayISO(now) + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const content = `
+    <div class="card">
+      <div class="kpis">
+        <div><span>Total</span><strong>${money(inv.total)}</strong></div>
+        <div><span>Já recebido</span><strong>${money(invoiceReceived(inv))}</strong></div>
+        <div><span>Saldo</span><strong class="accent">${money(balance)}</strong></div>
+      </div>
+    </div>
+    ${unbilled > 0 ? `<div class="alert warn">${ico('alert')}<div><strong>${money(unbilled)} sem comprovante</strong><span>Há atendimentos novos neste mês que não fazem parte deste documento. Gere um comprovante complementar depois do recebimento.</span></div></div>` : ''}
+    <div class="card">
+      <div class="section-title"><h2>Serviços deste comprovante</h2></div>
+      ${(inv.items || []).map(i => `<div class="inv-item"><div class="ii-main"><strong>${esc(i.desc)}</strong><span>${fmtDate(i.date)} · ${fmtMinutes(num(i.minutes != null ? i.minutes : num(i.hours) * 60))}</span></div><div class="ii-val">${money(i.value)}</div></div>`).join('')}
+      ${(inv.partItems || []).map(p => `<div class="inv-item"><div class="ii-main"><strong>${esc(p.name)}</strong><span>${p.qty} un · ${fmtDate(p.date)}</span></div><div class="ii-val">${money(p.value)}</div></div>`).join('')}
+    </div>
+    <form class="form" data-form="pagamento" data-id="${inv.id}">
+      ${field('Valor recebido (R$)', 'amount', balance, `type="number" min="0.01" max="${balance}" step="0.01" inputmode="decimal" required`)}
+      <label class="field"><span>Data e hora do recebimento</span><input class="input" type="datetime-local" name="at" value="${local}" required></label>
+      <label class="field"><span>Forma de pagamento</span><select class="input" name="method">
+        <option>PIX</option><option>Dinheiro</option><option>Cartão</option><option>Transferência</option><option>Outro</option>
+      </select></label>
+      ${field('Observação (opcional)', 'note', '', 'placeholder="Ex.: entrada de 50%"')}
+      <button class="btn btn-primary btn-lg" type="submit">${ico('check')} Registrar recebimento</button>
+      <p class="hint center">Pode receber em partes: o saldo restante continua em aberto.</p>
+    </form>`;
+  return shell({ title: 'Registrar recebimento', subtitle: `${c ? c.name : ''} · nº ${inv.number}`, back: true }, content);
+}
+
+function refundFormView(invId) {
+  const inv = get.invoice(invId);
+  if (!inv) return shell({ title: 'Estorno', back: true }, emptyBox('Comprovante não encontrado', ''));
+  const c = invoiceClient(inv);
+  const content = `
+    <div class="card">
+      <div class="kpis">
+        <div><span>Total</span><strong>${money(inv.total)}</strong></div>
+        <div><span>Recebido</span><strong>${money(invoiceReceived(inv))}</strong></div>
+        <div><span>Saldo</span><strong>${money(invoiceBalance(inv))}</strong></div>
+      </div>
+    </div>
+    <div class="alert warn">${ico('alert')}<div><strong>Estorno total</strong><span>O valor recebido será estornado, o comprovante volta a ficar em aberto e os atendimentos voltam a poder ser corrigidos. O histórico é preservado.</span></div></div>
+    <form class="form" data-form="estorno" data-id="${inv.id}">
+      ${field('Motivo do estorno', 'reason', '', 'required placeholder="Ex.: pagamento lançado no comprovante errado"')}
+      <button class="btn btn-danger-ghost btn-lg" type="submit">${ico('back')} Estornar ${money(invoiceReceived(inv))}</button>
+    </form>`;
+  return shell({ title: 'Estornar pagamento', subtitle: `${c ? c.name : ''} · nº ${inv.number}`, back: true }, content);
 }
 
 function sentView(invoiceId) {
@@ -287,6 +398,13 @@ function configView() {
           ${Array.from({ length: 28 }, (_, i) => i + 1).map(d => `<option value="${d}" ${Number(st.sendDay) === d ? 'selected' : ''}>dia ${d}</option>`).join('')}
         </select>
       </div>
+      <form class="form" data-form="faturamento" style="margin-top:10px">
+        <div class="formgrid">
+          ${field('Tempo mínimo cobrado (min)', 'minMinutes', st.minMinutes || '', 'type="number" min="0" step="1" inputmode="numeric" placeholder="0 = sem mínimo"')}
+          <div class="field"><span>Como funciona</span><p class="hint" style="margin-top:10px">Ex.: 20 min trabalhados com mínimo de 30 viram 30 min cobrados; os 20 min trabalhados ficam registrados.</p></div>
+        </div>
+        <button class="btn btn-soft" type="submit">${ico('check')} Salvar mínimo</button>
+      </form>
       <div class="setting-row">
         <div class="sr-main"><strong>Próximo número</strong><span>Sequência dos comprovantes</span></div>
         <strong>${String(st.nextInvoice).padStart(4, '0')}</strong>

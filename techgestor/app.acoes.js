@@ -18,6 +18,8 @@ function view(sc) {
     case 'preview': return invoicePreviewView(sc.clientId, sc.month);
     case 'fatura': return invoiceView(sc.id);
     case 'enviada': return sentView(sc.invoiceId);
+    case 'pagamento': return paymentFormView(sc.invoiceId);
+    case 'estorno': return refundFormView(sc.invoiceId);
     case 'config': return configView();
     default: return dashboardView();
   }
@@ -42,6 +44,10 @@ function render() {
   document.documentElement.dataset.theme = DB.settings.theme === 'dark' ? 'dark' : 'light';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', DB.settings.theme === 'dark' ? '#0b1220' : '#f4f6fb');
+  if (LOAD_ERROR) {
+    appEl.innerHTML = recoveryView();
+    return;
+  }
   const sc = currentScreen();
   const privacy = window.AndroidPrivacy;
   const sensitive = ['senhas', 'senha', 'senhaForm', 'config', 'onboarding'].includes(sc.name);
@@ -100,18 +106,26 @@ window.techgestorBack = function () {
 
 /* ---------------------- cronômetro ---------------------- */
 function startTimer(clientId) {
+  const c0 = get.client(clientId);
+  if (c0 && c0.archived) {
+    toast('Cliente arquivado. Reative-o para usar o cronômetro.');
+    return;
+  }
   const input = document.getElementById('timerDesc');
   const chamadoEl = document.getElementById('timerChamado');
   const desc = (input && input.value.trim()) || 'Serviço técnico';
   const chamado = chamadoEl ? chamadoEl.value.trim() : (S.timer ? S.timer.chamado || '' : '');
-  if (S.timer && S.timer.clientId !== clientId) {
-    S.timer = null;
-    toast('O cronômetro anterior foi descartado.');
+  if (S.timer && S.timer.clientId !== clientId && (S.timer.running || S.timer.acc > 0)) {
+    toast('Finalize (ou cancele) o cronômetro atual antes de iniciar outro.');
+    const other = get.client(S.timer.clientId);
+    if (other) S.stack = [{ name: 'clientes' }, { name: 'cliente', id: other.id }];
+    render();
+    return;
   }
   const acc = S.timer && S.timer.clientId === clientId ? S.timer.acc : 0;
   const now = Date.now();
   const firstStart = S.timer ? S.timer.firstStart : now;
-  S.timer = { clientId, desc, chamado, acc, firstStart, startedAt: now, running: true };
+  S.timer = { clientId, desc, chamado, acc, firstStart, startedAt: now, startedMono: monoNow(), running: true };
   saveTimer();
   render();
 }
@@ -119,15 +133,23 @@ function pauseTimer() {
   if (!S.timer || !S.timer.running) return;
   S.timer.acc = timerElapsed();
   S.timer.pausedAt = Date.now();
+  S.timer.startedMono = 0;
   S.timer.running = false;
   saveTimer();
   render();
 }
+function cancelTimer() {
+  if (!S.timer) return;
+  if (!confirm('Descartar o tempo registrado neste cronômetro? Ele não será lançado.')) return;
+  S.timer = null;
+  saveTimer();
+  render();
+  toast('Cronômetro cancelado.');
+}
 function stopTimer(clientId) {
   if (!S.timer || S.timer.clientId !== clientId) return;
   const elapsed = timerElapsed();
-  const minutes = Math.round(elapsed / 600) / 100;
-  const hours = minutes / 60;
+  const worked = Math.max(1, Math.round(elapsed / 60000));
   if (elapsed < 18000) {
     toast('O tempo ainda é muito curto para lançar.');
     return;
@@ -135,19 +157,26 @@ function stopTimer(clientId) {
   const start = S.timer.firstStart || (S.timer.running && !S.timer.acc ? S.timer.startedAt : 0);
   const end = S.timer.running ? Date.now() : S.timer.pausedAt;
   const clock = ms => pad(new Date(ms).getHours()) + ':' + pad(new Date(ms).getMinutes());
+  const startDate = new Date(start || end || Date.now());
+  const endDate = new Date(end || start || Date.now());
+  const billed = Math.max(worked, minMinutesFor(clientId));
+  const hours = billed / 60;
   const entry = {
     id: uid('entry'),
     clientId,
-    date: todayISO(new Date(start || end || Date.now())),
+    date: todayISO(startDate),
     arrival: start && end ? clock(start) : '',
     departure: start && end ? clock(end) : '',
-    workedMinutes: minutes,
-    billedMinutes: minutes,
+    workedMinutes: worked,
+    billedMinutes: billed,
     hours,
     rate: rateOf(clientId),
     description: str(S.timer.desc).trim() || 'Serviço técnico',
     chamado: str(S.timer.chamado).trim(),
-    source: 'timer'
+    source: 'timer',
+    nextDay: todayISO(startDate) !== todayISO(endDate),
+    freeReason: '',
+    billNote: ''
   };
   if (!saveDB({ ...DB, entries: [...DB.entries, entry] })) return;
   S.timer = null;
@@ -155,11 +184,13 @@ function stopTimer(clientId) {
   S.month = entry.date.slice(0, 7);
   render();
   const c = get.client(clientId);
-  toast(`${hnum(hours)} h lançadas${c ? ' para ' + c.name : ''}.`);
+  toast(`${fmtMinutes(billed)} lançados${billed > worked ? ' (mínimo de ' + fmtMinutes(billed) + ')' : ''}${c ? ' para ' + c.name : ''} · ${money(entryValue(entry))}.`);
 }
 
 /* ---------------------- cofre ---------------------- */
+let unlockToken = 0;
 async function tryUnlock(pin) {
+  if (S.pinBusy) return;
   const wait = lockWaitMs();
   if (wait > 0) {
     S.pin = '';
@@ -167,12 +198,17 @@ async function tryUnlock(pin) {
     toast(`Aguarde ${Math.ceil(wait / 1000)} s antes de tentar de novo.`);
     return;
   }
+  const token = ++unlockToken;
+  S.pinBusy = true;
+  render();
   let ok = false;
   try {
     ok = await unlockVault(pin);
   } catch (e) {
     ok = false;
   }
+  if (token !== unlockToken) return;
+  S.pinBusy = false;
   if (ok) {
     clearVaultFails();
     S.lastActivity = Date.now();
@@ -201,7 +237,8 @@ function exportData() {
       app: 'TechGestor',
       version: APP_VERSION,
       exportedAt: new Date().toISOString(),
-      data: DB
+      data: DB,
+      timer: S.timer
     }, null, 2);
   } catch (e) {
     toast('Não foi possível gerar o backup.');
@@ -239,16 +276,40 @@ function exportData() {
    importação de arquivo quanto pela restauração de uma cópia do aparelho. */
 function readBackupObject(parsed) {
   if (!parsed || typeof parsed !== 'object') throw new Error('formato');
-  if (parsed.app && parsed.app !== 'TechGestor') throw new Error('outro app');
+  if (parsed.app && parsed.app !== 'TechGestor') throw new Error('não é um backup do TechGestor');
   const raw = parsed.data ? parsed.data : parsed;
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.clients)
-      || !raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings)) {
-    throw new Error('formato');
+  if (!looksLikeDB(raw)) throw new Error('estrutura incompleta');
+  if (raw.version != null && (!isFinite(Number(raw.version)) || Number(raw.version) > DB_VERSION)) {
+    throw new Error('backup de uma versão mais nova do app');
   }
+  ['items', 'moves', 'creds', 'invoices'].forEach(k => {
+    if (raw[k] != null && !Array.isArray(raw[k])) throw new Error('lista ' + k + ' inválida');
+  });
+  const clientIds = new Set();
+  raw.clients.forEach(c => {
+    if (!c || !str(c.id) || !str(c.name)) throw new Error('cliente sem nome ou identificador');
+    if (clientIds.has(str(c.id))) throw new Error('cliente repetido');
+    clientIds.add(str(c.id));
+  });
+  const entryIds = new Set();
+  raw.entries.forEach(e => {
+    if (!e || !str(e.id)) throw new Error('atendimento sem identificador');
+    if (!clientIds.has(str(e.clientId))) throw new Error('atendimento ligado a um cliente que não existe');
+    if (entryIds.has(str(e.id))) throw new Error('atendimento repetido');
+    entryIds.add(str(e.id));
+  });
+  raw.invoices.forEach(i => {
+    if (!i || !str(i.id)) throw new Error('comprovante sem identificador');
+    if (!clientIds.has(str(i.clientId))) throw new Error('comprovante ligado a um cliente que não existe');
+    if (i.payments != null && !Array.isArray(i.payments)) throw new Error('pagamentos inválidos');
+    (i.payments || []).forEach(p => {
+      if (!p || !isFinite(Number(p.amount)) || Number(p.amount) < 0) throw new Error('valor de pagamento inválido');
+    });
+  });
   return raw;
 }
 
-function applyBackup(raw) {
+function applyBackup(raw, timer) {
   const next = normalize(raw);
   let previousUndo;
   try {
@@ -258,7 +319,10 @@ function applyBackup(raw) {
     toast('Não foi possível guardar os dados atuais para desfazer a importação. Libere espaço e tente novamente.');
     return;
   }
+  const hadLoadError = LOAD_ERROR;
+  LOAD_ERROR = null;
   if (!saveDB(next)) {
+    LOAD_ERROR = hadLoadError;
     try {
       if (previousUndo == null) localStorage.removeItem(PREIMPORT_KEY);
       else localStorage.setItem(PREIMPORT_KEY, previousUndo);
@@ -266,8 +330,11 @@ function applyBackup(raw) {
     return;
   }
   resetBackupSession();
+  const restored = timer && get.client(timer.clientId) ? sanitizeTimer(timer) : null;
+  S.timer = restored;
+  saveTimer();
   backTo('inicio');
-  toast('Backup restaurado. Desbloqueie o cofre com o PIN do backup.');
+  toast('Backup restaurado.' + (restored ? ' O cronômetro que estava em andamento também voltou.' : ''));
 }
 
 function resetBackupSession() {
@@ -282,15 +349,17 @@ function resetBackupSession() {
 async function importData(file) {
   if (!file) return;
   let raw;
+  let parsed;
   try {
     const text = await file.text();
-    raw = readBackupObject(JSON.parse(text));
+    parsed = JSON.parse(text);
+    raw = readBackupObject(parsed);
   } catch (e) {
-    toast('Arquivo inválido. Use um backup gerado pelo TechGestor.');
+    toast('Backup inválido: ' + (e && e.message ? e.message : 'arquivo ilegível') + '.');
     return;
   }
   if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado (dá para desfazer em Ajustes → Backup).')) return;
-  applyBackup(raw);
+  applyBackup(raw, parsed.timer);
 }
 
 /* ---------------------- ações ---------------------- */
@@ -336,40 +405,73 @@ document.addEventListener('click', ev => {
       break;
     case 'del-client': {
       const c = get.client(id);
-      if (!c || !confirm(`Excluir "${c.name}" e todos os registros ligados a ele?`)) break;
-      const saved = saveDB({
-        ...DB,
-        clients: DB.clients.filter(x => x.id !== id),
-        entries: DB.entries.filter(x => x.clientId !== id),
-        creds: DB.creds.filter(x => x.clientId !== id),
-        invoices: DB.invoices.filter(x => x.clientId !== id),
-        moves: DB.moves.map(m => m.clientId === id ? { ...m, clientId: null } : m)
-      });
-      if (!saved) break;
+      if (!c) break;
+      const hasHistory = DB.entries.some(x => x.clientId === id) || DB.invoices.some(x => x.clientId === id)
+        || DB.creds.some(x => x.clientId === id) || DB.moves.some(x => x.clientId === id);
+      if (hasHistory) {
+        toast('Este cliente tem histórico. Use Arquivar para preservar atendimentos, comprovantes e pagamentos.');
+        break;
+      }
+      if (!confirm(`Excluir "${c.name}"? O cliente não tem histórico registrado.`)) break;
+      if (!saveDB({ ...DB, clients: DB.clients.filter(x => x.id !== id) })) break;
       if (S.timer && S.timer.clientId === id) { S.timer = null; saveTimer(); }
       backTo('clientes');
       toast('Cliente excluído.');
       break;
     }
-    case 'new-hours':
+    case 'archive-client': {
+      const c = get.client(id);
+      if (!c) break;
+      if (!confirm(`Arquivar "${c.name}"? O histórico continua guardado, mas ele sai das listas de novos atendimentos e de cobrança.`)) break;
+      if (!saveDB({ ...DB, clients: DB.clients.map(x => x.id === id ? { ...x, archived: true } : x) })) break;
+      backTo('clientes');
+      toast('Cliente arquivado. O histórico foi preservado.');
+      break;
+    }
+    case 'unarchive-client': {
+      const c = get.client(id);
+      if (!c) break;
+      if (!saveDB({ ...DB, clients: DB.clients.map(x => x.id === id ? { ...x, archived: false } : x) })) break;
+      render();
+      toast('Cliente reativado.');
+      break;
+    }
+    case 'toggle-archived':
+      S.q.showArchived = !S.q.showArchived;
+      render();
+      break;
+    case 'new-hours': {
+      const c = get.client(id);
+      if (c && c.archived) { toast('Cliente arquivado. Reative-o para lançar novos atendimentos.'); break; }
       push({ name: 'horasForm', clientId: id });
       break;
+    }
     case 'return-entry': {
       const original = DB.entries.find(x => x.id === id);
+      const c = original ? get.client(original.clientId) : null;
+      if (c && c.archived) { toast('Cliente arquivado. Reative-o para registrar retornos.'); break; }
       if (original) push({ name: 'horasForm', clientId: original.clientId, copyId: original.id });
       break;
     }
     case 'edit-entry': {
       const e = DB.entries.find(x => x.id === id);
       if (!e) break;
+      if (entryLocked(e)) {
+        toast('Atendimento já incluído em comprovante com pagamento. Estorne o pagamento antes de alterar.');
+        break;
+      }
       push({ name: 'horasForm', clientId: e.clientId, entryId: e.id });
       break;
     }
     case 'del-entry': {
       const e = DB.entries.find(x => x.id === id);
-      if (!e || !confirm('Excluir este lançamento de horas?')) break;
-      DB.entries = DB.entries.filter(x => x.id !== id);
-      persist();
+      if (!e) break;
+      if (entryLocked(e)) {
+        toast('Atendimento já incluído em comprovante com pagamento. Estorne o pagamento antes de excluir.');
+        break;
+      }
+      if (!confirm('Excluir este lançamento de horas?')) break;
+      if (!saveDB({ ...DB, entries: DB.entries.filter(x => x.id !== id) })) break;
       render();
       toast('Lançamento excluído.');
       break;
@@ -383,6 +485,9 @@ document.addEventListener('click', ev => {
     case 'timer-stop':
       stopTimer(id);
       break;
+    case 'timer-cancel':
+      cancelTimer();
+      break;
     case 'new-item':
       push({ name: 'itemForm', id: '' });
       break;
@@ -394,23 +499,89 @@ document.addEventListener('click', ev => {
       break;
     case 'del-item': {
       const it = get.item(id);
-      if (!it || !confirm(`Excluir "${it.name}" do estoque?`)) break;
-      const saved = saveDB({
-        ...DB,
-        items: DB.items.filter(x => x.id !== id),
-        moves: DB.moves.map(m => m.itemId === id
-          ? { ...m, itemName: moveName(m), salePrice: movePrice(m) }
-          : m)
-      });
-      if (!saved) break;
+      if (!it) break;
+      if (DB.moves.some(m => m.itemId === id)) {
+        toast('Este item tem movimentações. Arquive para preservar o histórico.');
+        break;
+      }
+      if (!confirm(`Excluir "${it.name}" do estoque?`)) break;
+      if (!saveDB({ ...DB, items: DB.items.filter(x => x.id !== id) })) break;
       backTo('estoque');
       toast('Item excluído.');
+      break;
+    }
+    case 'archive-item': {
+      const it = get.item(id);
+      if (!it) break;
+      if (!confirm(`Arquivar "${it.name}"? O histórico de movimentações continua acessível.`)) break;
+      if (!saveDB({ ...DB, items: DB.items.map(x => x.id === id ? { ...x, archived: true } : x) })) break;
+      render();
+      toast('Item arquivado.');
+      break;
+    }
+    case 'unarchive-item': {
+      const it = get.item(id);
+      if (!it) break;
+      if (!saveDB({ ...DB, items: DB.items.map(x => x.id === id ? { ...x, archived: false } : x) })) break;
+      render();
+      toast('Item reativado.');
+      break;
+    }
+    case 'archive-items-view':
+      S.q.archivedItems = !S.q.archivedItems;
+      render();
+      break;
+    case 'reverse-move': {
+      const m = DB.moves.find(x => x.id === id);
+      if (!m) break;
+      if (DB.moves.some(x => x.reverses === m.id)) {
+        toast('Esta movimentação já foi estornada.');
+        break;
+      }
+      const inv = invoiceOfMove(m);
+      if (inv) {
+        toast('Esta peça está no comprovante ' + (inv.number || '') + '. Cancele ou estorne o comprovante antes de estornar a peça.');
+        break;
+      }
+      const it = get.item(m.itemId);
+      if (!it) {
+        toast('Item não encontrado para estornar.');
+        break;
+      }
+      if (m.type === 'in' && it.qty < m.qty) {
+        toast('O estoque atual não permite estornar esta entrada.');
+        break;
+      }
+      if (!confirm(`Estornar ${m.type === 'out' ? 'a saída' : 'a entrada'} de ${m.qty} un de ${moveName(m)}?`)) break;
+      const reversal = {
+        id: uid('mv'),
+        itemId: m.itemId,
+        type: m.type === 'out' ? 'in' : 'out',
+        qty: m.qty,
+        clientId: m.clientId || null,
+        date: todayISO(),
+        note: 'Estorno de ' + fmtDate(m.date) + (m.note ? ' · ' + m.note : ''),
+        itemName: moveName(m),
+        salePrice: m.salePrice,
+        costPrice: m.costPrice,
+        invoiceId: null,
+        reverses: m.id
+      };
+      const nextQty = it.qty + (reversal.type === 'in' ? m.qty : -m.qty);
+      if (!saveDB({
+        ...DB,
+        items: DB.items.map(x => x.id === it.id ? { ...x, qty: nextQty } : x),
+        moves: [...DB.moves, reversal]
+      })) break;
+      render();
+      toast('Movimentação estornada. O registro original foi mantido.');
       break;
     }
     case 'move':
       push({ name: 'mov', id, type: btn.dataset.type });
       break;
     case 'pin-key': {
+      if (S.pinBusy) break;
       if (!vaultConfigured()) {
         toast('Defina um PIN em Ajustes → Segurança do cofre.');
         break;
@@ -463,7 +634,7 @@ document.addEventListener('click', ev => {
       break;
     case 'copy-pass': {
       const p = get.cred(id);
-      if (p) copyText(secretOf(p), 'Senha');
+      if (p) copySecret(secretOf(p));
       break;
     }
     case 'copy-text':
@@ -484,7 +655,7 @@ document.addEventListener('click', ev => {
       render();
       break;
     case 'preview':
-      push({ name: 'preview', clientId: id, month: S.month });
+      push({ name: 'preview', clientId: id, month: btn.dataset.month || S.month });
       break;
     case 'view-invoice':
       push({ name: 'fatura', id });
@@ -493,7 +664,10 @@ document.addEventListener('click', ev => {
       const numberEl = document.getElementById('invoiceNumber');
       const number = numberEl && numberEl.value.trim();
       const inv = saveInvoiceChanges(draft => buildInvoice(draft, id, btn.dataset.month, { number }));
-      if (!inv) break;
+      if (!inv) {
+        toast('Não há atendimentos ou peças novas neste mês para gerar.');
+        break;
+      }
       render();
       toast(`Comprovante ${inv.number} salvo como pendente.`);
       break;
@@ -504,22 +678,41 @@ document.addEventListener('click', ev => {
       const c = get.client(id);
       const mk = btn.dataset.month;
       if (!c) break;
-      const stored = DB.invoices.find(i => i.clientId === id && i.month === mk && i.status === 'pago');
-      if ((stored ? stored.total : totalFor(id, mk)) <= 0) {
+      const hasOpen = DB.invoices.some(i => i.clientId === id && i.month === mk
+        && ['pendente', 'enviado'].indexOf(invoicePayStatus(i)) >= 0);
+      const unbilled = unbilledTotal(id, mk);
+      let inv = null;
+      if (hasOpen || unbilled > 0) {
+        inv = saveInvoiceChanges(draft => buildInvoice(draft, id, mk, { number }));
+      }
+      if (!inv) {
+        inv = DB.invoices
+          .filter(i => i.clientId === id && i.month === mk && invoicePayStatus(i) !== 'cancelado')
+          .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+          .pop() || null;
+      }
+      if (!inv) {
         toast('Não há horas ou peças neste mês para enviar.');
         break;
       }
-      const inv = stored || saveInvoiceChanges(draft => buildInvoice(draft, id, mk, { number }));
-      if (!inv) break;
+      if (!(inv.items || []).length && !(inv.partItems || []).length) {
+        toast('Este comprovante não tem serviços ou peças; não é possível enviar vazio.');
+        break;
+      }
       openMail(inv, false);
       push({ name: 'enviada', invoiceId: inv.id });
       break;
     }
     case 'mark-sent': {
       const inv = get.invoice(id);
-      if (!inv || inv.status !== 'pendente') break;
-      const sent = { ...inv, status: 'enviado', sentAt: new Date().toISOString() };
-      if (!saveDB({ ...DB, invoices: DB.invoices.map(i => i === inv ? sent : i) })) break;
+      if (!inv || inv.sentAt) break;
+      const ps = invoicePayStatus(inv);
+      const sent = {
+        ...inv,
+        sentAt: new Date().toISOString(),
+        status: ps === 'pago' ? 'pago' : ps === 'parcial' ? 'parcial' : 'enviado'
+      };
+      if (!saveDB({ ...DB, invoices: DB.invoices.map(i => i.id === inv.id ? sent : i) })) break;
       backTo('faturas');
       toast('Comprovante marcado como enviado.');
       break;
@@ -539,30 +732,74 @@ document.addEventListener('click', ev => {
     }
     case 'pay-invoice': {
       const inv = get.invoice(id);
-      if (!inv || inv.status === 'pago') break;
-      const paid = saveInvoiceChanges(draft => {
-        let doc = draft.invoices.find(i => i.id === id);
-        if (doc.status === 'pendente' && currentScreen().name === 'preview') {
-          const number = document.getElementById('invoiceNumber').value.trim();
-          doc = buildInvoice(draft, doc.clientId, doc.month, { number });
-        }
-        const c = get.client(doc.clientId);
-        doc.status = 'pago';
-        if (!doc.client && c) doc.client = invoiceClientDetails(c);
-        if (!doc.tech) doc.tech = { ...DB.settings.tech };
-        if (!doc.pay) doc.pay = { ...DB.settings.pay };
+      if (!inv) break;
+      if (invoicePayStatus(inv) === 'cancelado') {
+        toast('Comprovante cancelado não pode receber pagamento.');
+        break;
+      }
+      if (invoiceBalance(inv) <= 0) {
+        toast('Este comprovante já está totalmente pago.');
+        break;
+      }
+      push({ name: 'pagamento', invoiceId: inv.id });
+      break;
+    }
+    case 'refund-invoice': {
+      const inv = get.invoice(id);
+      if (!inv || invoiceReceived(inv) <= 0.005) break;
+      push({ name: 'estorno', invoiceId: inv.id });
+      break;
+    }
+    case 'cancel-invoice': {
+      const inv = get.invoice(id);
+      if (!inv) break;
+      if (invoiceReceived(inv) > 0.005) {
+        toast('Estorne os pagamentos antes de cancelar este comprovante.');
+        break;
+      }
+      if (!confirm(`Cancelar o comprovante ${inv.number}? Ele permanece no histórico e os atendimentos voltam a ficar sem comprovante.`)) break;
+      const cancelled = saveInvoiceChanges(draft => {
+        const doc = draft.invoices.find(i => i.id === id);
+        if (!doc) return null;
+        (doc.entryIds || []).forEach(eid => {
+          const e = draft.entries.find(x => x.id === eid);
+          if (e && e.invoiceId === doc.id) e.invoiceId = null;
+        });
+        (doc.moveIds || []).forEach(mid => {
+          const m = draft.moves.find(x => x.id === mid);
+          if (m && m.invoiceId === doc.id) m.invoiceId = null;
+        });
+        doc.entryIds = [];
+        doc.moveIds = [];
+        doc.status = 'cancelado';
+        doc.cancelledAt = new Date().toISOString();
+        doc.cancelReason = 'Cancelado pelo usuário';
         return doc;
       });
-      if (!paid) break;
-      render();
-      toast('Comprovante marcado como pago. Ele não será mais alterado.');
+      if (!cancelled) break;
+      backTo('faturas');
+      toast('Comprovante cancelado. O histórico foi preservado.');
       break;
     }
     case 'del-invoice': {
       const inv = get.invoice(id);
-      if (!inv || !confirm('Excluir este comprovante do histórico?')) break;
-      DB.invoices = DB.invoices.filter(x => x.id !== id);
-      persist();
+      if (!inv) break;
+      if (inv.payments && inv.payments.length) {
+        toast('Comprovante com pagamento não pode ser excluído. Use Cancelar ou Estornar.');
+        break;
+      }
+      if (inv.cancelledAt) {
+        toast('Comprovante cancelado fica no histórico; não pode ser excluído.');
+        break;
+      }
+      if (!confirm('Excluir este comprovante sem pagamento? Os atendimentos voltam a ficar sem comprovante.')) break;
+      const saved = saveDB({
+        ...DB,
+        invoices: DB.invoices.filter(x => x.id !== id),
+        entries: DB.entries.map(e => e.invoiceId === id ? { ...e, invoiceId: null } : e),
+        moves: DB.moves.map(m => m.invoiceId === id ? { ...m, invoiceId: null } : m)
+      });
+      if (!saved) break;
       backTo('faturas');
       toast('Comprovante excluído.');
       break;
@@ -575,11 +812,14 @@ document.addEventListener('click', ev => {
         break;
       }
       if (!confirm(`Gerar ${pend.length} comprovante(s) de ${monthLabel(target)}?`)) break;
-      const saved = saveInvoiceChanges(draft => pend.map(c => buildInvoice(draft, c.id, target)));
-      if (!saved) break;
+      const made = saveInvoiceChanges(draft => pend.map(c => buildInvoice(draft, c.id, target)).filter(Boolean));
+      if (!made || !made.length) {
+        toast('Nada novo para gerar em ' + monthLabel(target) + '.');
+        break;
+      }
       S.month = target;
       go('faturas');
-      toast(`${pend.length} comprovante(s) de ${monthLabel(target)} gerado(s). Abra cada um para enviar.`);
+      toast(`${made.length} comprovante(s) de ${monthLabel(target)} gerado(s). Abra cada um para enviar.`);
       break;
     }
     case 'toggle-auto':
@@ -664,6 +904,42 @@ document.addEventListener('click', ev => {
       render();
       toast('Dados apagados. Configure o app novamente.');
       break;
+    case 'recovery-export': {
+      const name = 'techgestor-dados-originais-' + todayISO() + '.json';
+      try {
+        const blob = new Blob([LOAD_RAW || ''], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 6000);
+        toast('Arquivo original exportado. Guarde-o antes de continuar.');
+      } catch (e) {
+        toast('Não foi possível exportar o arquivo original.');
+      }
+      break;
+    }
+    case 'recovery-reset':
+      if (!confirm('Descartar os dados ilegíveis e começar vazio? Exporte o arquivo original antes.')) break;
+      if (!confirm('Tem certeza? Sem o arquivo exportado não há como recuperar.')) break;
+      try {
+        localStorage.removeItem(DB_KEY);
+        localStorage.removeItem(PREIMPORT_KEY);
+        localStorage.removeItem(TIMER_KEY);
+      } catch (e) {}
+      LOAD_ERROR = null;
+      LOAD_RAW = '';
+      DB = emptyDB();
+      S.timer = null;
+      S.stack = [{ name: 'inicio' }];
+      S.tab = 'inicio';
+      render();
+      toast('App reiniciado. As configurações iniciais foram abertas.');
+      break;
     default:
       break;
   }
@@ -696,13 +972,15 @@ document.addEventListener('input', ev => {
     const worked = fields.workedMinutes;
     const billed = fields.billedMinutes;
     if (el === billed) el.form.dataset.manualBill = billed.value === '' ? '' : '1';
+    const min = Number(el.form.dataset.min) || 0;
     if ((el === fields.arrival || el === fields.departure) && fields.arrival.value && fields.departure.value) {
       const minuteOfDay = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
       const difference = minuteOfDay(fields.departure.value) - minuteOfDay(fields.arrival.value);
       worked.value = difference < 0 ? difference + 1440 : difference;
     }
     if (el !== billed && [fields.arrival, fields.departure, worked].includes(el) && !el.form.dataset.manualBill) {
-      billed.value = worked.value;
+      /* O mínimo de cobrança entra automaticamente; o tempo trabalhado fica intacto. */
+      billed.value = String(Math.max(num(worked.value), min));
     }
   }
   if (S.timer && (el.id === 'timerDesc' || el.id === 'timerChamado')) {
@@ -744,21 +1022,21 @@ document.addEventListener('submit', async ev => {
       phone: text(data.phone),
       rate: num(data.rate)
     };
-    DB.onboarded = true;
-    if (cryptoAvailable()) {
-      try {
-        const made = await createVault(pin);
-        DB.settings.vault = made.meta;
-        DB.settings.pin = '';
-        S.key = made.key;
-        S.secrets = {};
-      } catch (e) {
-        DB.settings.pin = pin;
-      }
-    } else {
-      DB.settings.pin = pin;
+    if (!cryptoAvailable()) {
+      return toast('Este aparelho não oferece a criptografia necessária para o cofre. Atualize o Android System WebView.');
     }
-    persist();
+    DB.onboarded = true;
+    try {
+      const made = await createVault(pin);
+      DB.settings.vault = made.meta;
+      DB.settings.pin = '';
+      S.key = made.key;
+      S.secrets = {};
+    } catch (e) {
+      DB.onboarded = false;
+      return toast('Não foi possível criar o cofre cifrado. Nada foi salvo.');
+    }
+    if (!persist()) return;
     S.stack = [{ name: 'inicio' }];
     S.tab = 'inicio';
     render();
@@ -778,15 +1056,13 @@ document.addEventListener('submit', async ev => {
       doc: text(data.doc),
       address: text(data.address),
       rate: num(data.rate),
-      notes: text(data.notes)
+      notes: text(data.notes),
+      minMinutes: Math.max(0, Math.round(num(data.minMinutes)))
     };
-    if (id) {
-      const c = get.client(id);
-      if (c) Object.assign(c, payload);
-    } else {
-      DB.clients.push(Object.assign({ id: uid('cl') }, payload));
-    }
-    persist();
+    const saved = id
+      ? saveDB({ ...DB, clients: DB.clients.map(x => x.id === id ? { ...x, ...payload } : x) })
+      : saveDB({ ...DB, clients: [...DB.clients, Object.assign({ id: uid('cl'), archived: false }, payload)] });
+    if (!saved) return;
     S.stack.pop();
     render();
     toast('Cliente salvo.');
@@ -795,17 +1071,41 @@ document.addEventListener('submit', async ev => {
 
   if (kind === 'horas') {
     const worked = num(data.workedMinutes);
-    const billed = num(data.billedMinutes);
-    if (!get.client(id) || worked <= 0 || billed <= 0) return toast('Informe os minutos trabalhados e cobrados.');
-    if (!!data.arrival !== !!data.departure) return toast('Preencha os dois horários ou deixe ambos em branco.');
+    const billedRaw = num(data.billedMinutes);
+    const freeReason = text(data.freeReason);
+    const billNote = text(data.billNote);
     const entryId = form.dataset.entry;
     const clientEntry = key => DB.entries.find(e => e.id === key && e.clientId === id);
     const current = entryId ? clientEntry(entryId) : null;
     const copyId = currentScreen().copyId;
     const original = copyId ? clientEntry(copyId) : null;
     if ((entryId && !current) || (copyId && !original)) return toast('Atendimento não encontrado.');
+    if (current && entryLocked(current)) {
+      return toast('Atendimento já incluído em comprovante com pagamento. Estorne o pagamento antes de alterar.');
+    }
+    if (!get.client(id) || worked <= 0) return toast('Informe o tempo trabalhado.');
+    if (billedRaw < 0) return toast('O tempo cobrado não pode ser negativo.');
+    if (billedRaw === 0 && !FREE_REASONS[freeReason]) return toast('Escolha o motivo para não cobrar este atendimento.');
+    if (!!data.arrival !== !!data.departure) return toast('Preencha os dois horários ou deixe ambos em branco.');
+    let nextDay = false;
+    if (data.arrival && data.departure) {
+      const toMin = v => Number(v.slice(0, 2)) * 60 + Number(v.slice(3));
+      let diff = toMin(data.departure) - toMin(data.arrival);
+      if (diff < 0) {
+        nextDay = true;
+        diff += 1440;
+        if (!confirm('A saída é anterior à chegada. O atendimento terminou no dia seguinte?')) return;
+      }
+      if (Math.abs(diff - worked) > 1 && !billNote) {
+        if (!confirm('O tempo trabalhado não confere com os horários (diferença de ' + fmtMinutes(Math.abs(diff - worked)) + '). Salvar mesmo assim?')) return;
+      }
+    }
+    if (worked > 960 && !billNote) {
+      if (!confirm('Foram mais de 16 horas neste atendimento. Confirma o lançamento?')) return;
+    }
+    const billed = billedRaw === 0 ? 0 : Math.max(1, Math.round(billedRaw));
     const entry = {
-      ...(current || { id: uid('entry'), clientId: id, rate: rateOf(id), source: 'manual' }),
+      ...(current || { id: uid('entry'), clientId: id, rate: rateOf(id), source: 'manual', invoiceId: null }),
       returnOf: original ? original.returnOf || original.id : (current && current.returnOf) || '',
       returnDate: original ? original.returnDate || original.date : (current && current.returnDate) || '',
       date: text(data.date) || todayISO(),
@@ -815,14 +1115,17 @@ document.addEventListener('submit', async ev => {
       billedMinutes: billed,
       hours: billed / 60,
       description: text(data.description) || 'Serviço técnico',
-      chamado: text(data.chamado)
+      chamado: text(data.chamado),
+      freeReason: billed === 0 ? freeReason : '',
+      billNote,
+      nextDay
     };
-    const entries = current ? DB.entries.map(e => e === current ? entry : e) : [...DB.entries, entry];
+    const entries = current ? DB.entries.map(e => e.id === current.id ? entry : e) : [...DB.entries, entry];
     if (!saveDB({ ...DB, entries })) return;
     S.month = entry.date.slice(0, 7);
     S.stack.pop();
     render();
-    toast(current ? 'Alterações salvas.' : 'Atendimento registrado.');
+    toast(current ? 'Alterações salvas.' : (billed === 0 ? 'Atendimento sem cobrança registrado.' : 'Atendimento registrado.'));
     return;
   }
 
@@ -837,13 +1140,19 @@ document.addEventListener('submit', async ev => {
       minQty: Math.max(0, Math.round(num(data.minQty)))
     };
     if (id) {
-      const it = get.item(id);
-      if (it) Object.assign(it, payload);
+      const saved = saveDB({ ...DB, items: DB.items.map(x => x.id === id ? { ...x, ...payload } : x) });
+      if (!saved) return;
     } else {
-      payload.qty = Math.max(0, Math.round(num(data.qty)));
-      DB.items.push(Object.assign({ id: uid('it') }, payload));
+      const qty = Math.max(0, Math.round(num(data.qty)));
+      const item = Object.assign({ id: uid('it'), qty, archived: false }, payload);
+      /* Quantidade inicial vira movimentação de abertura no histórico. */
+      const opening = qty > 0 ? [{
+        id: uid('mv'), itemId: item.id, type: 'in', qty, clientId: null, date: todayISO(),
+        note: 'Saldo inicial', itemName: item.name, salePrice: num(item.salePrice),
+        costPrice: num(item.costPrice), invoiceId: null, reverses: null
+      }] : [];
+      if (!saveDB({ ...DB, items: [...DB.items, item], moves: [...DB.moves, ...opening] })) return;
     }
-    persist();
     S.stack.pop();
     render();
     toast('Item salvo.');
@@ -856,8 +1165,7 @@ document.addEventListener('submit', async ev => {
     const qty = Math.round(num(data.qty));
     if (!it || qty <= 0) return toast('Informe uma quantidade válida.');
     if (type === 'out' && qty > it.qty) return toast(`Só há ${it.qty} un em estoque.`);
-    it.qty += type === 'in' ? qty : -qty;
-    DB.moves.push({
+    const move = {
       id: uid('mv'),
       itemId: it.id,
       type,
@@ -866,9 +1174,17 @@ document.addEventListener('submit', async ev => {
       date: text(data.date) || todayISO(),
       note: text(data.note),
       itemName: it.name,
-      salePrice: num(it.salePrice)
+      salePrice: num(it.salePrice),
+      costPrice: num(it.costPrice),
+      invoiceId: null,
+      reverses: null
+    };
+    const saved = saveDB({
+      ...DB,
+      items: DB.items.map(x => x.id === it.id ? { ...x, qty: it.qty + (type === 'in' ? qty : -qty) } : x),
+      moves: [...DB.moves, move]
     });
-    persist();
+    if (!saved) return;
     S.stack.pop();
     render();
     toast(`${type === 'out' ? 'Saída' : 'Entrada'} de ${qty} un registrada.`);
@@ -879,7 +1195,11 @@ document.addEventListener('submit', async ev => {
     const service = text(data.service);
     if (!service) return toast('Informe o serviço.');
     if (!DB.clients.length) return toast('Cadastre um cliente antes de guardar senhas.');
-    const plain = text(data.password);
+    /* Senha preserva espaços digitados; só os demais campos são aparados. */
+    const plain = String(data.password == null ? '' : data.password);
+    if (!cryptoAvailable() || !S.key) {
+      return toast('O cofre precisa de criptografia para guardar senhas. Desbloqueie o cofre em um aparelho compatível.');
+    }
     const payload = {
       clientId: text(data.clientId) || (DB.clients[0] ? DB.clients[0].id : ''),
       service,
@@ -887,23 +1207,31 @@ document.addEventListener('submit', async ev => {
       url: text(data.url),
       notes: text(data.notes)
     };
-    try {
-      if (id) {
-        const p = get.cred(id);
-        if (p) {
-          Object.assign(p, payload);
-          await storePassword(p, plain);
-        }
-      } else {
-        const cred = Object.assign({ id: uid('cr'), password: '', enc: null }, payload);
-        await storePassword(cred, plain);
-        DB.creds.push(cred);
+    if (id) {
+      const p = get.cred(id);
+      if (!p) return toast('Credencial não encontrada.');
+      const updated = { ...p, ...payload };
+      try {
+        await storePassword(updated, plain);
+      } catch (e) {
+        return toast('Não foi possível cifrar a senha. A credencial original foi mantida.');
       }
-    } catch (e) {
-      toast('Não foi possível proteger a senha neste aparelho.');
-      return;
+      if (!saveDB({ ...DB, creds: DB.creds.map(x => x.id === id ? updated : x) })) {
+        delete S.secrets[updated.id];
+        return;
+      }
+    } else {
+      const cred = Object.assign({ id: uid('cr'), password: '', enc: null }, payload);
+      try {
+        await storePassword(cred, plain);
+      } catch (e) {
+        return toast('Não foi possível cifrar a senha. Nada foi salvo.');
+      }
+      if (!saveDB({ ...DB, creds: [...DB.creds, cred] })) {
+        delete S.secrets[cred.id];
+        return;
+      }
     }
-    persist();
     S.stack.pop();
     render();
     toast('Credencial salva no cofre.');
@@ -913,24 +1241,99 @@ document.addEventListener('submit', async ev => {
   if (kind === 'tech') {
     const name = text(data.name);
     if (!name) return toast('Informe seu nome ou empresa.');
-    DB.settings.tech = {
+    const tech = {
       name,
       doc: text(data.doc),
       email: text(data.email),
       phone: text(data.phone),
       rate: num(data.rate)
     };
-    persist();
+    if (!saveDB({ ...DB, settings: { ...DB.settings, tech } })) return;
     render();
     toast('Seus dados foram atualizados.');
     return;
   }
 
   if (kind === 'pay') {
-    DB.settings.pay = { pix: text(data.pix), bank: text(data.bank) };
-    persist();
+    const pay = { pix: text(data.pix), bank: text(data.bank) };
+    if (!saveDB({ ...DB, settings: { ...DB.settings, pay } })) return;
     render();
     toast('Dados de pagamento salvos.');
+    return;
+  }
+
+  if (kind === 'faturamento') {
+    const minMinutes = Math.max(0, Math.round(num(data.minMinutes)));
+    if (!saveDB({ ...DB, settings: { ...DB.settings, minMinutes } })) return;
+    render();
+    toast(minMinutes > 0
+      ? `Tempo mínimo de cobrança: ${fmtMinutes(minMinutes)}.`
+      : 'Tempo mínimo de cobrança desligado.');
+    return;
+  }
+
+  if (kind === 'pagamento') {
+    const inv = get.invoice(id);
+    if (!inv) return toast('Comprovante não encontrado.');
+    if (invoicePayStatus(inv) === 'cancelado') return toast('Comprovante cancelado não recebe pagamento.');
+    const amount = round2(num(data.amount));
+    const balance = invoiceBalance(inv);
+    if (amount <= 0) return toast('Informe um valor maior que zero.');
+    if (amount > balance + 0.005) return toast(`O saldo deste comprovante é ${money(balance)}.`);
+    const at = data.at ? new Date(data.at) : new Date();
+    if (isNaN(at.getTime())) return toast('Data do recebimento inválida.');
+    const payment = {
+      id: uid('pay'),
+      at: at.toISOString(),
+      amount,
+      method: text(data.method),
+      note: text(data.note),
+      type: 'payment'
+    };
+    const saved = saveInvoiceChanges(draft => {
+      const doc = draft.invoices.find(i => i.id === inv.id);
+      if (!doc) return null;
+      doc.payments = [...(doc.payments || []), payment];
+      doc.status = invoiceReceived(doc) >= num(doc.total) - 0.005 ? 'pago' : 'parcial';
+      const c = draft.clients.find(x => x.id === doc.clientId);
+      if (c && !doc.client) doc.client = invoiceClientDetails(c);
+      if (!doc.tech) doc.tech = { ...draft.settings.tech };
+      if (!doc.pay) doc.pay = { ...draft.settings.pay };
+      return doc;
+    });
+    if (!saved) return;
+    backTo('faturas');
+    toast(invoiceBalance(saved) > 0.005
+      ? `Recebimento de ${money(amount)} registrado. Saldo: ${money(invoiceBalance(saved))}.`
+      : `Comprovante pago: ${money(invoiceReceived(saved))} recebidos.`);
+    return;
+  }
+
+  if (kind === 'estorno') {
+    const inv = get.invoice(id);
+    if (!inv) return toast('Comprovante não encontrado.');
+    const received = invoiceReceived(inv);
+    if (received <= 0.005) return toast('Este comprovante não tem pagamento para estornar.');
+    const reason = text(data.reason);
+    if (!reason) return toast('Informe o motivo do estorno.');
+    const saved = saveInvoiceChanges(draft => {
+      const doc = draft.invoices.find(i => i.id === inv.id);
+      if (!doc) return null;
+      doc.payments = [...(doc.payments || []), {
+        id: uid('pay'),
+        at: new Date().toISOString(),
+        amount: received,
+        method: '',
+        note: reason,
+        type: 'refund'
+      }];
+      const left = invoiceReceived(doc);
+      doc.status = left >= num(doc.total) - 0.005 ? 'pago' : (left > 0.005 ? 'parcial' : (doc.sentAt ? 'enviado' : 'pendente'));
+      return doc;
+    });
+    if (!saved) return;
+    backTo('faturas');
+    toast(`Estorno de ${money(received)} registrado. O comprovante voltou a ficar em aberto.`);
     return;
   }
 
@@ -940,19 +1343,14 @@ document.addEventListener('submit', async ev => {
     if (pin !== text(data.pin2)) return toast('Os PINs não conferem.');
     if (!S.vault) return toast('Desbloqueie o cofre na aba Senhas antes de trocar o PIN.');
     if (!cryptoAvailable()) {
-      DB.settings.pin = pin;
-      persist();
-      render();
-      toast('PIN atualizado (sem criptografia neste aparelho).');
-      return;
+      return toast('Este aparelho não oferece criptografia; o PIN não pode ser alterado com segurança.');
     }
     try {
       await setVaultPin(pin);
     } catch (e) {
-      toast('Não foi possível atualizar o PIN.');
+      toast('Não foi possível atualizar o PIN. Nenhuma credencial foi alterada.');
       return;
     }
-    persist();
     render();
     toast('PIN atualizado e senhas recifradas.');
   }
@@ -977,8 +1375,12 @@ function autoLockVault(message) {
   toast(message);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) autoLockVault('Cofre bloqueado ao sair do app.');
-  else S.lastActivity = Date.now();
+  if (document.hidden) {
+    unlockToken++;
+    S.pinBusy = false;
+    S.pin = '';
+    autoLockVault('Cofre bloqueado ao sair do app.');
+  } else S.lastActivity = Date.now();
 });
 setInterval(() => {
   if (S.vault && Date.now() - (S.lastActivity || Date.now()) > VAULT_IDLE_MS) {

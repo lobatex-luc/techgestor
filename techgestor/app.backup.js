@@ -37,7 +37,8 @@ function backupJson() {
     app: 'TechGestor',
     version: APP_VERSION,
     exportedAt: new Date().toISOString(),
-    data: DB
+    data: DB,
+    timer: S.timer
   });
 }
 
@@ -126,7 +127,7 @@ function restoreAutoBackup(name) {
     toast('Arquivo inválido. Use um backup gerado pelo TechGestor.');
     return;
   }
-  applyBackup(raw);
+  applyBackup(raw, parsed.timer);
 }
 
 function removeAutoBackup(name) {

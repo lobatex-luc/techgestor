@@ -8,11 +8,16 @@ function secretOf(cred) {
   if (S.secrets[cred.id] != null) return S.secrets[cred.id];
   return cred.password || '';
 }
+function secretError(cred) {
+  return cred && S.secretErrors ? S.secretErrors[cred.id] || '' : '';
+}
 function lockVault() {
   S.vault = false;
   S.pin = '';
+  S.pinBusy = false;
   S.key = null;
   S.secrets = {};
+  S.secretErrors = {};
   S.shown.clear();
 }
 /* Bloqueio progressivo do teclado: cinco erros seguidos pedem espera,
@@ -40,43 +45,46 @@ function clearVaultFails() {
 }
 async function loadSecrets(key) {
   const out = {};
+  const errors = {};
   for (let i = 0; i < DB.creds.length; i++) {
     const cred = DB.creds[i];
     if (!cred.enc) continue;
     try {
       out[cred.id] = await decryptText(key, cred.enc);
     } catch (e) {
-      out[cred.id] = '';
+      errors[cred.id] = 'Não foi possível descriptografar esta senha. O dado original foi preservado; não salve por cima sem digitar a senha novamente.';
     }
   }
   S.secrets = out;
+  S.secretErrors = errors;
 }
-/* Guarda a senha: cifrada se houver chave, em texto puro só no modo
-   de compatibilidade (WebView sem crypto.subtle). */
+/* Nunca guarda senha em texto puro: sem criptografia, a operação falha. */
 async function storePassword(cred, plain) {
-  if (S.key && cryptoAvailable()) {
-    cred.enc = await encryptText(S.key, plain);
-    cred.password = '';
-  } else {
-    cred.enc = null;
-    cred.password = plain;
-  }
+  if (!cryptoAvailable() || !S.key) throw new Error('sem-criptografia');
+  cred.enc = await encryptText(S.key, plain);
+  cred.password = '';
   S.secrets[cred.id] = plain;
+  if (S.secretErrors) delete S.secretErrors[cred.id];
 }
 /* Converte o cofre antigo (PIN + senhas em texto puro) para cifrado. */
 async function migrateVault(pin) {
   const made = await createVault(pin);
+  const creds = [];
   for (let i = 0; i < DB.creds.length; i++) {
-    const cred = DB.creds[i];
-    if (cred.enc) continue;
-    const plain = cred.password || '';
-    if (plain) await storePasswordWith(made.key, cred, plain);
+    const copy = { ...DB.creds[i] };
+    if (!copy.enc) {
+      const plain = copy.password || '';
+      if (plain) {
+        copy.enc = await encryptText(made.key, plain);
+        copy.password = '';
+      }
+    }
+    creds.push(copy);
   }
-  DB.settings.vault = made.meta;
-  DB.settings.pin = '';
+  const next = { ...DB, creds, settings: { ...DB.settings, vault: made.meta, pin: '' } };
+  if (!saveDB(next)) throw new Error('salvar');
   S.key = made.key;
   await loadSecrets(made.key);
-  persist();
 }
 async function storePasswordWith(key, cred, plain) {
   cred.enc = await encryptText(key, plain);
@@ -90,11 +98,7 @@ async function unlockVault(pin) {
   if (lockWaitMs() > 0) return false;
   if (!DB.settings.vault) {
     if (DB.settings.pin !== pin) return false;
-    if (!cryptoAvailable()) {
-      S.secrets = {};
-      DB.creds.forEach(c => { if (c.password) S.secrets[c.id] = c.password; });
-      return true;
-    }
+    if (!cryptoAvailable()) return false;
     await migrateVault(pin);
     return true;
   }
@@ -106,15 +110,22 @@ async function unlockVault(pin) {
   return true;
 }
 /* Troca o PIN recifrando todas as senhas com a chave nova. */
+/* Recifra tudo em cópias e só grava quando todas as senhas forem cifradas. */
 async function setVaultPin(pin) {
   const made = await createVault(pin);
+  const creds = [];
   for (let i = 0; i < DB.creds.length; i++) {
     const cred = DB.creds[i];
     const plain = S.secrets[cred.id] != null ? S.secrets[cred.id] : (cred.password || '');
-    if (cred.enc || plain) await storePasswordWith(made.key, cred, plain);
+    const copy = { ...cred };
+    if (cred.enc || plain) {
+      copy.enc = await encryptText(made.key, plain);
+      copy.password = '';
+    }
+    creds.push(copy);
   }
-  DB.settings.vault = made.meta;
-  DB.settings.pin = '';
+  const next = { ...DB, creds, settings: { ...DB.settings, vault: made.meta, pin: '' } };
+  if (!saveDB(next)) throw new Error('salvar');
   S.key = made.key;
   clearVaultFails();
   await loadSecrets(made.key);
@@ -133,11 +144,14 @@ function lockView() {
   const wait = lockWaitMs();
   lockWakeAt = wait > 0 ? Date.now() + wait : 0;
   const locked = wait > 0;
-  const hint = locked
-    ? `Teclado bloqueado por ${Math.ceil(wait / 1000)} s — muitas tentativas erradas.`
-    : vaultConfigured()
-      ? 'Seu PIN nunca sai do aparelho: as senhas são cifradas com ele.'
-      : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre.';
+  const busy = !!S.pinBusy;
+  const hint = busy
+    ? 'Validando o PIN…'
+    : locked
+      ? `Teclado bloqueado por ${Math.ceil(wait / 1000)} s — muitas tentativas erradas.`
+      : vaultConfigured()
+        ? 'Seu PIN nunca sai do aparelho: as senhas são cifradas com ele.'
+        : 'Nenhum PIN definido ainda — abra Ajustes → Segurança do cofre.';
   const content = `
     <div class="vault-hero">
       <div class="vault-lock">${ico('lock')}</div>
@@ -146,9 +160,9 @@ function lockView() {
       <div class="pindots" role="status" aria-label="${S.pin.length} de 4 dígitos digitados">${dots}</div>
     </div>
     <div class="keypad">
-      ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin-key" data-k="${n}" ${locked ? 'disabled' : ''}>${n}</button>`).join('')}
-      <button data-act="pin-key" data-k="0" ${locked ? 'disabled' : ''}>0</button>
-      <button class="plain" data-act="pin-del" aria-label="Apagar" ${locked ? 'disabled' : ''}>${ico('back')}</button>
+      ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin-key" data-k="${n}" ${locked || busy ? 'disabled' : ''}>${n}</button>`).join('')}
+      <button data-act="pin-key" data-k="0" ${locked || busy ? 'disabled' : ''}>0</button>
+      <button class="plain" data-act="pin-del" aria-label="Apagar" ${locked || busy ? 'disabled' : ''}>${ico('back')}</button>
     </div>
     <p class="hint center" style="margin-top:6px">${esc(hint)}</p>`;
   return shell({ title: 'Senhas', subtitle: 'Cofre protegido', actions: themeBtn() + confBtn() }, content);
@@ -181,7 +195,7 @@ function vaultView() {
     </div>`;
   const mode = DB.settings.vault
     ? 'Cifradas com o seu PIN (AES-GCM).'
-    : 'Sem criptografia neste aparelho — não guarde senhas críticas aqui.';
+    : 'O cofre não guarda senhas sem criptografia neste aparelho.';
   const content = `
     <div class="alert ok">${ico('lockOpen')}<div><strong>Cofre desbloqueado</strong><span>${DB.creds.length} credenciais · ${mode}</span></div></div>
     <div class="searchbar">
@@ -203,6 +217,7 @@ function credView(id) {
   const cli = get.client(p.clientId);
   const visible = S.shown.has(id);
   const pass = secretOf(p);
+  const decErr = secretError(p);
   const url = safeUrl(p.url);
   const content = `
     <div class="card profile">
@@ -210,13 +225,14 @@ function credView(id) {
       <h2>${esc(p.service)}</h2>
       <span class="badge">${esc(cli ? cli.name : 'Sem cliente')}</span>
     </div>
+    ${decErr ? `<div class="alert danger">${ico('alert')}<div><strong>Senha não pôde ser lida</strong><span>${esc(decErr)}</span></div></div>` : ''}
     <div class="card">
       <div class="cred-field">
         <div class="cf-main"><span>Usuário</span><strong>${esc(p.username || '—')}</strong></div>
         <button class="iconbtn sm" data-act="copy-text" data-val="${esc(p.username)}" aria-label="Copiar usuário">${ico('copy')}</button>
       </div>
       <div class="cred-field">
-        <div class="cf-main"><span>Senha</span><strong class="mono">${visible ? esc(pass) : '••••••••••'}</strong></div>
+        <div class="cf-main"><span>Senha</span><strong class="mono">${decErr ? 'indisponível' : visible ? esc(pass) : '••••••••••'}</strong></div>
         <button class="iconbtn sm" data-act="toggle-show" data-id="${p.id}" aria-label="Mostrar senha">${ico(visible ? 'eyeoff' : 'eye')}</button>
         <button class="iconbtn sm" data-act="copy-pass" data-id="${p.id}" aria-label="Copiar senha">${ico('copy')}</button>
       </div>

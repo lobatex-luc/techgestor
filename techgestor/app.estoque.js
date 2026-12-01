@@ -15,22 +15,28 @@ function itemRow(it) {
 }
 
 function stockView() {
+  const showArch = !!S.q.archivedItems;
   S.listRender = () => {
     const q = (S.q.estoque || '').toLowerCase();
     const list = DB.items
+      .filter(it => showArch ? it.archived : !it.archived)
       .filter(it => !q || [it.name, it.category].join(' ').toLowerCase().includes(q))
       .sort((a, b) => (a.qty <= a.minQty ? -1 : 0) - (b.qty <= b.minQty ? -1 : 0) || a.name.localeCompare(b.name));
-    if (!list.length) return emptyBox('Nenhum item encontrado', 'Toque no botão + para cadastrar uma peça ou componente.');
+    if (!list.length) return emptyBox(showArch ? 'Nenhum item arquivado' : 'Nenhum item encontrado', 'Toque no botão + para cadastrar uma peça ou componente.');
     return list.map(itemRow).join('');
   };
-  const low = DB.items.filter(i => i.qty <= i.minQty).length;
-  const stockValue = sum(DB.items, i => i.qty * i.costPrice);
+  const active = DB.items.filter(i => !i.archived);
+  const low = active.filter(i => i.qty <= i.minQty).length;
+  const stockValue = sum(active, i => i.qty * i.costPrice);
   const content = `
+    <div class="btnrow" style="margin-bottom:8px">
+      <button class="btn btn-sm ${showArch ? 'btn-soft' : 'btn-ghost'}" data-act="archive-items-view">${ico('box')} ${showArch ? 'Voltar aos ativos' : 'Ver arquivados'}</button>
+    </div>
     <div class="statgrid">
       <div class="card stat">
         <span class="stat-kicker">${ico('box')} Itens</span>
-        <strong>${DB.items.length}</strong>
-        <small>${sum(DB.items, i => i.qty)} unidades</small>
+        <strong>${active.length}</strong>
+        <small>${sum(active, i => i.qty)} unidades</small>
       </div>
       <div class="card stat">
         <span class="stat-kicker">${ico('wallet')} Em estoque</span>
@@ -45,15 +51,16 @@ function stockView() {
     </div>
     <div class="list" id="listHost">${S.listRender()}</div>
     <button class="fab" data-act="new-item" aria-label="Novo item">${ico('plus')}</button>`;
-  return shell({ title: 'Estoque', subtitle: `${DB.items.length} itens cadastrados`, actions: themeBtn() + confBtn() }, content);
+  return shell({ title: showArch ? 'Itens arquivados' : 'Estoque', subtitle: `${showArch ? DB.items.filter(i => i.archived).length + ' arquivado(s)' : active.length + ' itens cadastrados'}`, actions: themeBtn() + confBtn() }, content);
 }
 
 function itemView(id) {
   const it = get.item(id);
   if (!it) return shell({ title: 'Item', back: true }, emptyBox('Item não encontrado', ''));
   const low = it.qty <= it.minQty;
-  const moves = DB.moves.filter(m => m.itemId === id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 12);
+  const moves = DB.moves.filter(m => m.itemId === id).sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
   const content = `
+    ${it.archived ? `<div class="alert warn">${ico('alert')}<div><strong>Item arquivado</strong><span>Ele não aparece no estoque nem nas listas de saída, mas todo o histórico continua acessível.</span></div></div>` : ''}
     <div class="card profile">
       <div class="avatar lg ${low ? 'warn' : ''}">${ico('box')}</div>
       <h2>${esc(it.name)}</h2>
@@ -73,16 +80,24 @@ function itemView(id) {
     <div class="list">
       ${moves.length ? moves.map(m => {
         const cli = m.clientId ? get.client(m.clientId) : null;
+        const reversed = DB.moves.some(x => x.reverses === m.id);
         return `<div class="entry">
           <div class="avatar ${m.type === 'out' ? 'warn' : ''}" style="width:34px;height:34px;border-radius:10px">${ico(m.type === 'out' ? 'arrowDown' : 'arrowUp')}</div>
           <div class="entry-main">
-            <strong>${m.type === 'out' ? 'Saída' : 'Entrada'} de ${m.qty} un</strong>
-            <span>${fmtDate(m.date)}${cli ? ' · ' + esc(cli.name) : ''}${m.note ? ' · ' + esc(m.note) : ''}</span>
+            <strong>${m.type === 'out' ? 'Saída' : 'Entrada'} de ${m.qty} un${m.reverses ? ' <span class="badge">estorno</span>' : ''}${reversed ? ' <span class="badge warn">estornada</span>' : ''}</strong>
+            <span>${fmtDate(m.date)}${cli ? ' · ' + esc(cli.name) : ''}${m.note ? ' · ' + esc(m.note) : ''}${m.salePrice != null ? ' · ' + money(m.salePrice) + '/un' : ''}</span>
           </div>
+          ${m.reverses || reversed ? '' : `<button class="iconbtn sm" data-act="reverse-move" data-id="${m.id}" aria-label="Estornar movimentação">${ico('back')}</button>`}
         </div>`;
       }).join('') : emptyBox('Sem movimentações', 'Registre entradas e saídas deste item.')}
     </div>
-    <button class="btn btn-danger-ghost" data-act="del-item" data-id="${it.id}" style="margin-top:4px">${ico('trash')} Excluir item</button>`;
+    <div class="btnrow" style="margin-top:4px">
+      ${it.archived
+        ? `<button class="btn btn-primary" data-act="unarchive-item" data-id="${it.id}">${ico('check')} Reativar</button>`
+        : `<button class="btn btn-soft" data-act="archive-item" data-id="${it.id}">${ico('box')} Arquivar</button>`}
+      <button class="btn btn-danger-ghost" data-act="del-item" data-id="${it.id}">${ico('trash')} Excluir</button>
+    </div>
+    <p class="hint center">Itens com movimentações devem ser arquivados; a exclusão só vale para item sem histórico.</p>`;
   return shell({
     title: it.name,
     subtitle: `mínimo ${it.minQty} un`,

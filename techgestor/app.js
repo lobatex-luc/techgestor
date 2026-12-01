@@ -1,6 +1,6 @@
 /* ---------------------- estado ---------------------- */
 /* APP_VERSION vem de techgestor/version.js (conferido contra VERSION no build). */
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const DB_KEY = 'techgestor.v2';
 const PREIMPORT_KEY = 'techgestor.v2.preimport';
 const TIMER_KEY = 'techgestor.timer';
@@ -14,6 +14,8 @@ const S = {
   timer: null,
   vault: false,
   pin: '',
+  pinBusy: false,
+  secretErrors: {},
   shown: new Set(),
   listRender: null,
   key: null,      // CryptoKey do cofre, só em memória
@@ -42,6 +44,7 @@ function emptyDB() {
       autoBackup: true,      // cópia automática na memória do aparelho
       lastAutoBackup: 0,     // instante (ms) da última cópia automática
       nextInvoice: 1,
+      minMinutes: 0,          // tempo mínimo de cobrança (0 = desligado)
       pin: '',           // legado: só existe até o cofre ser cifrado
       vault: null,       // { v, iter, salt, check }
       pinFails: 0,       // tentativas erradas seguidas
@@ -89,7 +92,9 @@ function normalize(raw) {
     doc: str(c.doc),
     address: str(c.address),
     notes: str(c.notes),
-    rate: num(c.rate)
+    rate: num(c.rate),
+    minMinutes: Math.max(0, Math.round(num(c.minMinutes))),
+    archived: !!c.archived
   }));
 
   db.items = db.items.map(it => ({
@@ -99,7 +104,8 @@ function normalize(raw) {
     qty: Math.max(0, Math.round(num(it.qty))),
     minQty: Math.max(0, Math.round(num(it.minQty))),
     costPrice: num(it.costPrice),
-    salePrice: num(it.salePrice)
+    salePrice: num(it.salePrice),
+    archived: !!it.archived
   }));
 
   db.entries = db.entries.map(e => ({
@@ -116,7 +122,11 @@ function normalize(raw) {
     rate: e.rate == null ? null : num(e.rate),
     description: str(e.description),
     chamado: str(e.chamado),
-    source: e.source === 'timer' ? 'timer' : 'manual'
+    source: e.source === 'timer' ? 'timer' : 'manual',
+    invoiceId: e.invoiceId ? str(e.invoiceId) : null,
+    freeReason: str(e.freeReason),
+    billNote: str(e.billNote),
+    nextDay: !!e.nextDay
   }));
 
   db.moves = db.moves.map(m => ({
@@ -128,8 +138,18 @@ function normalize(raw) {
     date: /^\d{4}-\d{2}-\d{2}/.test(str(m.date)) ? str(m.date).slice(0, 10) : todayISO(),
     note: str(m.note),
     itemName: str(m.itemName),
-    salePrice: m.salePrice == null ? null : num(m.salePrice)
+    salePrice: m.salePrice == null ? null : num(m.salePrice),
+    costPrice: m.costPrice == null ? null : num(m.costPrice),
+    invoiceId: m.invoiceId ? str(m.invoiceId) : null,
+    reverses: m.reverses ? str(m.reverses) : null
   }));
+  /* Congela o preço das movimentações antigas que não guardavam o valor. */
+  db.moves.forEach(m => {
+    if (m.salePrice == null) {
+      const it = db.items.find(i => i.id === m.itemId);
+      if (it) m.salePrice = num(it.salePrice);
+    }
+  });
 
   db.creds = db.creds.map(p => ({
     id: str(p.id) || uid('cr'),
@@ -147,7 +167,7 @@ function normalize(raw) {
     clientId: str(i.clientId),
     month: /^\d{4}-\d{2}$/.test(str(i.month)) ? str(i.month) : curMonth(),
     number: str(i.number),
-    status: ['pendente', 'enviado', 'pago'].indexOf(i.status) >= 0 ? i.status : 'pendente',
+    status: ['pendente', 'enviado', 'parcial', 'pago', 'cancelado'].indexOf(i.status) >= 0 ? i.status : 'pendente',
     createdAt: str(i.createdAt),
     sentAt: i.sentAt ? str(i.sentAt) : null,
     items: Array.isArray(i.items) ? i.items : [],
@@ -157,6 +177,18 @@ function normalize(raw) {
     rate: i.rate == null ? null : num(i.rate),
     parts: num(i.parts),
     total: num(i.total),
+    entryIds: Array.isArray(i.entryIds) ? i.entryIds.map(str) : [],
+    moveIds: Array.isArray(i.moveIds) ? i.moveIds.map(str) : [],
+    payments: Array.isArray(i.payments) ? i.payments.filter(p => p && typeof p === 'object').map(p => ({
+      id: str(p.id) || uid('pay'),
+      at: str(p.at) || str(i.createdAt) || new Date().toISOString(),
+      amount: Math.abs(num(p.amount)),
+      method: str(p.method),
+      note: str(p.note),
+      type: p.type === 'refund' ? 'refund' : 'payment'
+    })) : [],
+    cancelledAt: i.cancelledAt ? str(i.cancelledAt) : null,
+    cancelReason: str(i.cancelReason),
     client: i.client && typeof i.client === 'object' ? invoiceClientDetails(i.client) : null,
     tech: i.tech && typeof i.tech === 'object' ? i.tech : null,
     pay: i.pay && typeof i.pay === 'object' ? i.pay : null
@@ -164,23 +196,123 @@ function normalize(raw) {
   db.invoices.forEach(inv => {
     const client = db.clients.find(c => c.id === inv.clientId);
     if (!inv.client && client) inv.client = invoiceClientDetails(client);
+    /* Comprovante pago antes da 2.2 não tinha histórico de pagamento:
+       cria o registro para o saldo a receber ficar correto. */
+    if (inv.status === 'pago' && !inv.payments.length) {
+      inv.payments.push({
+        id: uid('pay'),
+        at: inv.sentAt || inv.createdAt || new Date().toISOString(),
+        amount: num(inv.total),
+        method: '',
+        note: 'Pagamento registrado antes da versão 2.2',
+        type: 'payment'
+      });
+    }
     if (inv.status === 'pago') {
       if (!inv.tech) inv.tech = { ...db.settings.tech };
       if (!inv.pay) inv.pay = { ...db.settings.pay };
     }
   });
 
+  migrateInvoiceLinks(db);
+  repairInvoiceNumbers(db);
   return db;
 }
 
+/* Liga cada atendimento/peça ao comprovante do mês. Comprovantes antigos não
+   guardavam os vínculos: adota os itens ainda sem dono, do mais antigo para o
+   mais novo, para que os pagos já existentes fiquem congelados. */
+function migrateInvoiceLinks(db) {
+  db.entries.forEach(e => {
+    if (e.invoiceId && !db.invoices.some(i => i.id === e.invoiceId)) e.invoiceId = null;
+  });
+  db.moves.forEach(m => {
+    if (m.invoiceId && !db.invoices.some(i => i.id === m.invoiceId)) m.invoiceId = null;
+  });
+  const ordered = db.invoices.slice().sort((a, b) =>
+    String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || a.month.localeCompare(b.month));
+  ordered.forEach(inv => {
+    inv.entryIds = inv.entryIds.filter(id => db.entries.some(e => e.id === id));
+    inv.moveIds = inv.moveIds.filter(id => db.moves.some(m => m.id === id));
+    if (!inv.entryIds.length && !inv.moveIds.length) {
+      /* Sem vínculos antigos: adota só o que existia até a emissão do
+         comprovante (data do serviço), para não congelar lançamentos novos. */
+      const created = inv.createdAt ? String(inv.createdAt).slice(0, 10) : '';
+      db.entries
+        .filter(e => !e.invoiceId && e.clientId === inv.clientId && e.date.slice(0, 7) === inv.month
+          && (!created || e.date <= created))
+        .forEach(e => { e.invoiceId = inv.id; inv.entryIds.push(e.id); });
+      db.moves
+        .filter(m => !m.invoiceId && m.type === 'out' && m.clientId === inv.clientId && m.date.slice(0, 7) === inv.month
+          && (!created || m.date <= created))
+        .forEach(m => { m.invoiceId = inv.id; inv.moveIds.push(m.id); });
+    }
+  });
+  db.entries.forEach(e => {
+    const inv = e.invoiceId ? db.invoices.find(i => i.id === e.invoiceId) : null;
+    if (inv && !inv.entryIds.includes(e.id)) inv.entryIds.push(e.id);
+  });
+  db.moves.forEach(m => {
+    const inv = m.invoiceId ? db.invoices.find(i => i.id === m.invoiceId) : null;
+    if (inv && !inv.moveIds.includes(m.id)) inv.moveIds.push(m.id);
+  });
+}
+
+/* Nenhum comprovante pode repetir número: os antigos duplicados recebem o
+   próximo número livre, preservando o documento original quando possível. */
+function repairInvoiceNumbers(db) {
+  const seen = new Set();
+  db.invoices.slice()
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+    .forEach(inv => {
+      const n = str(inv.number).trim();
+      if (n && !seen.has(n)) { seen.add(n); return; }
+      let seq = Math.max(1, Number(db.settings.nextInvoice) || 1);
+      while (seen.has(String(seq).padStart(4, '0'))) seq += 1;
+      inv.number = String(seq).padStart(4, '0');
+      seen.add(inv.number);
+      db.settings.nextInvoice = seq + 1;
+    });
+}
+
+/* Dados ilegíveis não são substituídos por uma base vazia em silêncio:
+   a base original fica guardada e o app abre a tela de recuperação. */
+let LOAD_ERROR = null;
+let LOAD_RAW = '';
+function looksLikeDB(o) {
+  return !!o && typeof o === 'object' && !Array.isArray(o)
+    && Array.isArray(o.clients) && Array.isArray(o.entries)
+    && o.settings && typeof o.settings === 'object' && !Array.isArray(o.settings);
+}
 function loadDB() {
   try {
     OLD_KEYS.forEach(k => localStorage.removeItem(k));
   } catch (e) {}
+  let raw = '';
   try {
-    const raw = localStorage.getItem(DB_KEY);
-    return normalize(raw ? JSON.parse(raw) : null);
+    raw = localStorage.getItem(DB_KEY) || '';
   } catch (e) {
+    return emptyDB();
+  }
+  if (!raw) return emptyDB();
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    LOAD_ERROR = 'O arquivo de dados está corrompido e não pôde ser lido.';
+    LOAD_RAW = raw;
+    return emptyDB();
+  }
+  if (!looksLikeDB(parsed)) {
+    LOAD_ERROR = 'O arquivo de dados está incompleto ou em formato desconhecido.';
+    LOAD_RAW = raw;
+    return emptyDB();
+  }
+  try {
+    return normalize(parsed);
+  } catch (e) {
+    LOAD_ERROR = 'Não foi possível ler os dados guardados neste aparelho.';
+    LOAD_RAW = raw;
     return emptyDB();
   }
 }
@@ -188,6 +320,7 @@ function loadDB() {
 let DB = loadDB();
 
 function persist() {
+  if (LOAD_ERROR) return false;
   try {
     localStorage.setItem(DB_KEY, JSON.stringify(DB));
   } catch (e) {
@@ -217,22 +350,24 @@ function saveTimer() {
   } catch (e) {}
 }
 
+function sanitizeTimer(t) {
+  if (!t || typeof t !== 'object' || !t.clientId) return null;
+  return {
+    clientId: str(t.clientId),
+    desc: str(t.desc) || 'Serviço técnico',
+    chamado: str(t.chamado),
+    acc: Math.max(0, Number(t.acc) || 0),
+    firstStart: Number(t.firstStart) || 0,
+    pausedAt: Number(t.pausedAt) || 0,
+    startedAt: Number(t.startedAt) || Date.now(),
+    startedMono: Math.max(0, Number(t.startedMono) || 0),
+    running: !!t.running
+  };
+}
 function loadTimer() {
   try {
     const raw = localStorage.getItem(TIMER_KEY);
-    if (!raw) return null;
-    const t = JSON.parse(raw);
-    if (!t || !t.clientId) return null;
-    return {
-      clientId: str(t.clientId),
-      desc: str(t.desc) || 'Serviço técnico',
-      chamado: str(t.chamado),
-      acc: Math.max(0, Number(t.acc) || 0),
-      firstStart: Number(t.firstStart) || 0,
-      pausedAt: Number(t.pausedAt) || 0,
-      startedAt: Number(t.startedAt) || Date.now(),
-      running: !!t.running
-    };
+    return raw ? sanitizeTimer(JSON.parse(raw)) : null;
   } catch (e) {
     return null;
   }
@@ -288,6 +423,8 @@ function addMonths(mk, delta) {
 function prevMonth(mk) {
   return addMonths(mk, -1);
 }
+const FREE_REASONS = { garantia: 'Retorno em garantia', cortesia: 'Cortesia', gratuito: 'Atendimento gratuito' };
+const PAY_LABEL = { pendente: 'Pendente', enviado: 'Enviado, aguardando pagamento', parcial: 'Parcialmente pago', pago: 'Pago', cancelado: 'Cancelado' };
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const MONTHS_SHORT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 function monthLabel(mk) {
@@ -308,6 +445,17 @@ function fmtDateTime(iso) {
   if (isNaN(d.getTime())) return fmtDate(iso);
   return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
+/* Tempo sempre em horas e minutos na tela; as contas usam os minutos exatos. */
+function fmtMinutes(minutes) {
+  const total = Math.max(0, Math.round(num(minutes)));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (!h) return m + ' min';
+  return h + ' h' + (m ? ' ' + m + ' min' : '');
+}
+function round2(v) {
+  return Math.round((num(v) + Number.EPSILON) * 100) / 100;
+}
 function fmtClock(ms) {
   const total = Math.floor(Math.max(0, ms) / 1000);
   const h = Math.floor(total / 3600);
@@ -327,6 +475,32 @@ function toast(msg) {
   el.textContent = msg;
   toastsEl.appendChild(el);
   setTimeout(() => el.remove(), 2600);
+}
+/* Senha copiada some da área de transferência depois de 30 s. No APK a
+   ponte marca o conteúdo como sensível (Android 13+). */
+let clipboardTimer = 0;
+function copySecret(text) {
+  if (!text) { toast('Não foi possível ler esta senha.'); return; }
+  const done = () => toast('Senha copiada. Ela será apagada da área de transferência em 30 s.');
+  const fail = () => toast('Não foi possível copiar neste aparelho.');
+  const bridge = window.AndroidClipboard;
+  try {
+    if (bridge && typeof bridge.copySensitive === 'function' && bridge.copySensitive(text, 30) === 'ok') {
+      done();
+      return;
+    }
+  } catch (e) {}
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => {
+      done();
+      clearTimeout(clipboardTimer);
+      clipboardTimer = setTimeout(() => {
+        try { navigator.clipboard.writeText(''); } catch (e) {}
+      }, 30000);
+    }).catch(fail);
+    return;
+  }
+  copyText(text, 'Senha');
 }
 function copyText(text, label) {
   const done = () => toast((label || 'Texto') + ' copiado.');
@@ -383,9 +557,10 @@ function entryValue(e) {
 function visitSummary(e) {
   const details = [];
   if (e.returnOf) details.push(e.returnDate ? 'Retorno da visita de ' + fmtDate(e.returnDate) : 'Retorno');
-  if (e.arrival && e.departure) details.push(e.arrival + ' – ' + e.departure);
-  if (e.workedMinutes != null) details.push(hnum(e.workedMinutes) + ' min trabalhados');
-  if (e.billedMinutes != null) details.push(hnum(e.billedMinutes) + ' min cobrados');
+  if (e.arrival && e.departure) details.push(e.arrival + ' – ' + e.departure + (e.nextDay ? ' (dia seguinte)' : ''));
+  if (e.freeReason) details.push(FREE_REASONS[e.freeReason] || 'Sem cobrança');
+  if (e.workedMinutes != null) details.push(fmtMinutes(e.workedMinutes) + ' trabalhados');
+  if (e.billedMinutes != null) details.push(fmtMinutes(e.billedMinutes) + ' cobrados');
   return details.join(' · ');
 }
 function entryRate(e) {
@@ -423,24 +598,47 @@ function totalFor(clientId, mk) {
   if (!get.client(clientId)) return 0;
   return hoursValueOf(clientId, mk) + partsOf(clientId, mk);
 }
+/* Relógio monotônico do Android (SystemClock.elapsedRealtime), imune a
+   mudanças de hora do aparelho. Sem a ponte, usa o relógio normal. */
+function monoNow() {
+  try {
+    const b = window.AndroidClock;
+    if (b && typeof b.elapsedRealtime === 'function') {
+      const v = Number(b.elapsedRealtime());
+      if (isFinite(v) && v >= 0) return v;
+    }
+  } catch (e) {}
+  return 0;
+}
+function timerRunMs(t) {
+  if (!t || !t.running) return 0;
+  const mono = monoNow();
+  if (mono && t.startedMono && mono >= t.startedMono) return mono - t.startedMono;
+  /* Aparelho reiniciou ou relógio recuou: não reduz o tempo já acumulado. */
+  return Math.max(0, Date.now() - (t.startedAt || Date.now()));
+}
 function timerElapsed() {
   if (!S.timer) return 0;
-  /* Se o relógio voltar, a sessão atual não reduz o que já foi acumulado. */
-  const running = S.timer.running ? Math.max(0, Date.now() - S.timer.startedAt) : 0;
-  return S.timer.acc + running;
+  return S.timer.acc + timerRunMs(S.timer);
 }
 /* Clientes com serviços no mês que ainda não têm comprovante gerado. */
 function missingInvoices(mk) {
-  return DB.clients.filter(c =>
-    !DB.invoices.some(i => i.clientId === c.id && i.month === mk) && totalFor(c.id, mk) > 0
-  );
+  return DB.clients.filter(c => !c.archived && unbilledTotal(c.id, mk) > 0);
 }
+/* Clientes com algo a gerar, enviar ou receber no mês. */
 function pendingClients(mk) {
-  return DB.clients.filter(c => {
-    const inv = DB.invoices.find(i => i.clientId === c.id && i.month === mk);
-    if (inv && inv.status !== 'pendente') return false;
-    return totalFor(c.id, mk) > 0;
-  });
+  return DB.clients.filter(c => !c.archived && (
+    unbilledTotal(c.id, mk) > 0
+    || DB.invoices.some(i => i.clientId === c.id && i.month === mk
+      && ['pendente', 'enviado', 'parcial'].indexOf(invoicePayStatus(i)) >= 0)
+  ));
+}
+/* Tempo mínimo de cobrança: o do cliente prevalece sobre o geral. */
+function minMinutesFor(clientId) {
+  const c = get.client(clientId);
+  const own = c && c.minMinutes != null ? Math.round(num(c.minMinutes)) : 0;
+  if (own > 0) return own;
+  return Math.max(0, Math.round(num(DB.settings.minMinutes)));
 }
 function peekNumber(next = DB.settings.nextInvoice) {
   return String(Math.max(1, Number(next) || 1)).padStart(4, '0');
@@ -448,43 +646,71 @@ function peekNumber(next = DB.settings.nextInvoice) {
 
 /* ---------------------- comprovantes ---------------------- */
 /* Fonte única dos dados do comprovante, com preços congelados. */
-function invoiceData(c, mk) {
-  const items = DB.entries
-    .filter(e => e.clientId === c.id && e.date.slice(0, 7) === mk)
+function entryValueWith(e, rate) {
+  if (e.billedMinutes == null) return lineAmount(rate, e.hours);
+  return Math.round(Math.round(rate * 100) * Math.round(e.billedMinutes * 100) / 6000) / 100;
+}
+function invoiceDataFrom(entries, moves, c, items) {
+  const findItem = id => (items || []).find(x => x.id === id);
+  const list = entries.slice()
     .sort((a, b) => a.date.localeCompare(b.date))
     .map(e => {
-      const rate = entryRate(e);
+      const rate = e.rate == null ? num(c ? c.rate : 0) : num(e.rate);
       return {
         desc: e.description || 'Serviço técnico',
         date: e.date,
         chamado: str(e.chamado),
         hours: num(e.hours),
+        minutes: billedMinutes(e),
         rate,
         visit: visitSummary(e),
-        value: entryValue(e)
+        value: entryValueWith(e, rate)
       };
     });
-  const parts = DB.moves
-    .filter(m => m.type === 'out' && m.clientId === c.id && m.date.slice(0, 7) === mk)
-    .map(m => ({
-      name: moveName(m),
+  const parts = moves.filter(m => m.type === 'out').map(m => {
+    const it = findItem(m.itemId);
+    const price = m.salePrice != null ? num(m.salePrice) : (it ? num(it.salePrice) : 0);
+    return {
+      name: m.itemName || (it ? it.name : 'Item removido'),
       qty: m.qty,
       date: m.date,
-      value: lineAmount(movePrice(m), m.qty)
-    }));
-  const hours = sum(items, i => i.hours);
-  const hoursValue = sum(items, i => i.value);
-  const partsTotal = sum(parts, p => p.value);
-  const rates = Array.from(new Set(items.map(i => i.rate.toFixed(2))));
+      value: lineAmount(price, m.qty)
+    };
+  });
+  const hours = sum(list, i => i.hours);
+  const hoursValue = round2(sum(list, i => i.value));
+  const partsTotal = round2(sum(parts, p => p.value));
+  const rates = Array.from(new Set(list.map(i => i.rate.toFixed(2))));
   return {
-    items,
+    items: list,
     parts,
     hours,
     hoursValue,
     partsTotal,
-    total: hoursValue + partsTotal,
+    total: round2(hoursValue + partsTotal),
     rate: rates.length === 1 ? num(rates[0]) : null
   };
+}
+function invoiceData(c, mk) {
+  return invoiceDataFrom(
+    DB.entries.filter(e => e.clientId === c.id && e.date.slice(0, 7) === mk),
+    DB.moves.filter(m => m.type === 'out' && m.clientId === c.id && m.date.slice(0, 7) === mk),
+    c,
+    DB.items
+  );
+}
+/* Dados a partir dos itens vinculados (ou do rascunho, ao gerar o documento). */
+function invoiceDataFor(inv, draft) {
+  const d = draft || DB;
+  const ids = new Set(inv.entryIds || []);
+  const mids = new Set(inv.moveIds || []);
+  const c = d.clients.find(x => x.id === inv.clientId) || { rate: 0 };
+  return invoiceDataFrom(
+    d.entries.filter(e => ids.has(e.id)),
+    d.moves.filter(m => mids.has(m.id)),
+    c,
+    d.items
+  );
 }
 
 function invoiceClientDetails(client) {
@@ -498,11 +724,76 @@ function invoiceClient(inv) {
 function saveInvoiceChanges(change) {
   const draft = {
     ...DB,
-    invoices: DB.invoices.map(inv => ({ ...inv })),
+    clients: DB.clients.map(c => ({ ...c })),
+    items: DB.items.map(i => ({ ...i })),
+    entries: DB.entries.map(e => ({ ...e })),
+    moves: DB.moves.map(m => ({ ...m })),
+    invoices: DB.invoices.map(inv => ({
+      ...inv,
+      entryIds: (inv.entryIds || []).slice(),
+      moveIds: (inv.moveIds || []).slice(),
+      payments: (inv.payments || []).map(p => ({ ...p }))
+    })),
     settings: { ...DB.settings }
   };
   const result = change(draft);
   return result && saveDB(draft) ? result : null;
+}
+
+/* ---------------------- pagamentos e saldo ---------------------- */
+function invoiceReceived(inv) {
+  if (!inv) return 0;
+  return round2(sum(inv.payments || [], p => (p.type === 'refund' ? -1 : 1) * num(p.amount)));
+}
+function invoiceBalance(inv) {
+  return Math.max(0, round2(num(inv && inv.total) - invoiceReceived(inv)));
+}
+/* Situação financeira do documento: é ela que o painel e o comprovante usam. */
+function invoicePayStatus(inv) {
+  if (!inv) return 'pendente';
+  if (inv.status === 'cancelado' || inv.cancelledAt) return 'cancelado';
+  const total = num(inv.total);
+  const received = invoiceReceived(inv);
+  if (total > 0 && received >= total - 0.005) return 'pago';
+  if (received > 0.005) return 'parcial';
+  return inv.sentAt || inv.status === 'enviado' ? 'enviado' : 'pendente';
+}
+/* Documento quitado (ou cancelado) não pode ter itens alterados/excluídos. */
+function invoiceLocked(inv) {
+  if (!inv) return false;
+  return invoicePayStatus(inv) === 'cancelado' || invoiceReceived(inv) > 0.005;
+}
+function entryLocked(e) {
+  const inv = e && e.invoiceId ? get.invoice(e.invoiceId) : null;
+  return invoiceLocked(inv);
+}
+function invoiceOfMove(m) {
+  return m && m.invoiceId ? get.invoice(m.invoiceId) : null;
+}
+function unbilledEntries(clientId, mk) {
+  return DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk && !e.invoiceId);
+}
+function unbilledMoves(clientId, mk) {
+  return DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk && !m.invoiceId);
+}
+function unbilledTotal(clientId, mk) {
+  const hours = sum(unbilledEntries(clientId, mk), entryValue);
+  const parts = sum(unbilledMoves(clientId, mk), m => lineAmount(movePrice(m), m.qty));
+  return round2(hours + parts);
+}
+/* Totais do mês: faturado, recebido, sem comprovante e a receber. */
+function monthFinance(mk) {
+  const active = DB.invoices.filter(i => i.month === mk && invoicePayStatus(i) !== 'cancelado');
+  const billed = round2(sum(active, i => num(i.total)));
+  const received = round2(sum(active, i => invoiceReceived(i)));
+  const unbilled = round2(sum(DB.clients.filter(c => !c.archived), c => unbilledTotal(c.id, mk)));
+  return {
+    billed,
+    received,
+    unbilled,
+    total: round2(billed + unbilled),
+    pending: round2(Math.max(0, billed - received) + unbilled)
+  };
 }
 
 /* Número do comprovante: usa o informado, mas nunca repete um já existente. */
@@ -521,31 +812,59 @@ function invoiceNumber(draft, wanted) {
   return String(n).padStart(4, '0');
 }
 
+/* Gera (ou completa) o comprovante com os atendimentos e peças do mês que
+   ainda não foram faturados. Depois de um comprovante pago, os lançamentos
+   novos viram um comprovante complementar. */
 function buildInvoice(draft, clientId, mk, { number } = {}) {
-  const c = get.client(clientId);
+  const c = draft.clients.find(x => x.id === clientId);
   if (!c) return null;
-  let inv = draft.invoices.find(i => i.clientId === clientId && i.month === mk);
-  if (inv && inv.status === 'pago') return inv;
-  const data = invoiceData(c, mk);
-  const now = new Date().toISOString();
+  const open = draft.invoices
+    .filter(i => i.clientId === clientId && i.month === mk
+      && ['pendente', 'enviado'].indexOf(invoicePayStatus(i)) >= 0)
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+    .pop() || null;
+  const newEntries = draft.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk && !e.invoiceId);
+  const newMoves = draft.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk && !m.invoiceId);
+  let inv = open;
 
   if (!inv) {
+    if (!newEntries.length && !newMoves.length) return null;
     inv = {
       id: uid('inv'),
       clientId,
       month: mk,
       number: invoiceNumber(draft, number),
       status: 'pendente',
-      createdAt: now,
-      sentAt: null
+      createdAt: new Date().toISOString(),
+      sentAt: null,
+      entryIds: [],
+      moveIds: [],
+      payments: [],
+      cancelledAt: null,
+      cancelReason: ''
     };
     draft.invoices.push(inv);
-    /* O número (e o avanço da sequência) é reservado em invoiceNumber(). */
-  } else {
-    if (number && number !== inv.number) inv.number = invoiceNumber(draft, number);
-    inv.status = 'pendente';
-    inv.sentAt = null;
+  } else if (number && String(number).trim() && String(number).trim() !== inv.number) {
+    inv.number = invoiceNumber(draft, number);
   }
+
+  newEntries.forEach(e => {
+    if (e.rate == null) e.rate = num(c.rate);
+    e.invoiceId = inv.id;
+    if (!inv.entryIds.includes(e.id)) inv.entryIds.push(e.id);
+  });
+  newMoves.forEach(m => {
+    m.invoiceId = inv.id;
+    if (!inv.moveIds.includes(m.id)) inv.moveIds.push(m.id);
+  });
+
+  const data = invoiceDataFor(inv, draft);
+  if (!inv.entryIds.length && !inv.moveIds.length) {
+    draft.invoices = draft.invoices.filter(i => i !== inv);
+    return null;
+  }
+  inv.status = 'pendente';
+  inv.sentAt = null;
   inv.items = data.items;
   inv.partItems = data.parts;
   inv.hours = data.hours;
@@ -582,6 +901,7 @@ function receiptText(inv) {
   if (c && c.address) lines.push('Endereço: ' + c.address);
   lines.push('Referência: ' + monthLabel(inv.month));
   lines.push('Número: ' + (inv.number || '—'));
+  lines.push('Situação: ' + (PAY_LABEL[invoicePayStatus(inv)] || '—'));
   lines.push('');
   lines.push('SERVIÇOS');
   (inv.items || []).forEach(i => {
@@ -596,11 +916,23 @@ function receiptText(inv) {
     });
   }
   lines.push('');
-  lines.push('Horas: ' + hnum(inv.hours) + ' h');
+  lines.push('Horas: ' + fmtMinutes(num(inv.hours) * 60));
   if (inv.rate != null) lines.push('Valor da hora: ' + money(inv.rate));
   lines.push('Serviços: ' + money(invoiceHoursValue(inv)));
   if (num(inv.parts)) lines.push('Peças: ' + money(inv.parts));
   lines.push('TOTAL: ' + money(inv.total));
+  const status = invoicePayStatus(inv);
+  if (status === 'parcial' || status === 'pago') {
+    lines.push('Recebido: ' + money(invoiceReceived(inv)));
+    if (status === 'parcial') lines.push('Saldo a receber: ' + money(invoiceBalance(inv)));
+    (inv.payments || []).forEach(p => {
+      if (!num(p.amount)) return;
+      lines.push((p.type === 'refund' ? 'Estorno ' : 'Pagamento ') + fmtDateTime(p.at)
+        + (p.method ? ' · ' + p.method : '') + ' · ' + money(p.type === 'refund' ? -num(p.amount) : num(p.amount))
+        + (p.note ? ' · ' + p.note : ''));
+    });
+  }
+  if (status === 'cancelado') lines.push('Documento cancelado em ' + fmtDateTime(inv.cancelledAt) + (inv.cancelReason ? ' · ' + inv.cancelReason : ''));
   lines.push('');
   if (pay.pix) lines.push('PIX: ' + pay.pix);
   if (pay.bank) lines.push('Banco: ' + pay.bank);
@@ -641,7 +973,9 @@ function statusBadge(status) {
   const map = {
     pendente: ['warn', 'Pendente'],
     enviado: ['info', 'Enviado'],
-    pago: ['ok', 'Pago']
+    parcial: ['info', 'Parcial'],
+    pago: ['ok', 'Pago'],
+    cancelado: ['danger', 'Cancelado']
   };
   const it = map[status] || ['', status || '—'];
   return `<span class="badge ${it[0]}">${it[1]}</span>`;
@@ -664,7 +998,7 @@ function emptyBox(title, text) {
 }
 function clientOptions(selected, includeAll) {
   const all = includeAll ? `<option value="" ${!selected ? 'selected' : ''}>Todos os clientes</option>` : '';
-  return all + DB.clients.map(c => `<option value="${c.id}" ${selected === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  return all + DB.clients.filter(c => !c.archived || c.id === selected).map(c => `<option value="${c.id}" ${selected === c.id ? 'selected' : ''}>${esc(c.name)}${c.archived ? ' (arquivado)' : ''}</option>`).join('');
 }
 
 const NAV = [

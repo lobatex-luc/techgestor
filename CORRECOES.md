@@ -1,5 +1,39 @@
 # Correções aplicadas
 
+## Versão 2.2.0
+
+- **Pagamentos parciais e saldo**: cada comprovante guarda data, forma, valor
+  e observação de cada recebimento. O painel mostra faturado, recebido e a
+  receber; comprovantes antigos já pagos ganham o registro automaticamente.
+- **Comprovante complementar**: atendimentos e peças lançados depois de um
+  comprovante pago geram outro documento, em vez de ficarem sem cobrança.
+- **Atendimentos quitados bloqueados**: itens de comprovante com pagamento não
+  podem ser editados nem excluídos; é preciso estornar o pagamento antes.
+- **Cancelamento e estorno** substituem a exclusão de comprovantes pagos,
+  preservando data, motivo e histórico.
+- **Arquivar clientes** preserva atendimentos, comprovantes, pagamentos e
+  estoque. A exclusão definitiva só é permitida para cliente sem histórico.
+- **Tempo mínimo de cobrança** geral e por cliente: 20 min trabalhados com
+  mínimo de 30 viram 30 cobrados, mantendo os 20 registrados.
+- **Retorno gratuito** (garantia, cortesia ou gratuito) com tempo cobrado zero.
+- **Horários**: saída antes da chegada pede confirmação de dia seguinte;
+  divergência entre relógio e tempo trabalhado pede confirmação; acima de 16 h
+  também pede confirmação.
+- **Cronômetro**: botão Cancelar com confirmação, bloqueio ao iniciar outro
+  cliente com tempo em andamento e relógio monotônico do Android.
+- **Estoque**: saldo inicial vira movimentação de abertura, histórico completo,
+  estorno de movimentação, arquivamento de itens e preço congelado por
+  movimentação.
+- **Backup**: validação da estrutura antes de restaurar, cronômetro incluído,
+  recusa de arquivo de versão mais nova e tela de recuperação quando a base
+  está ilegível — sem substituir o arquivo original.
+- **Cofre**: sem senha em texto puro, recifragem atômica do PIN, erro de
+  descriptografia visível, espaços das senhas preservados e cópia apagada da
+  área de transferência em 30 segundos.
+- **"Apagar todos os dados"** limpa cópias automáticas, pré-importação e
+  cronômetro.
+- Testes do núcleo financeiro rodam no CI antes de gerar o APK.
+
 ## Versão 2.1.1
 
 - **Confirmações em telas protegidas não travam mais.** Em Ajustes e no cofre

@@ -174,6 +174,7 @@ function receiptPdf(inv) {
   space(14);
   paragraph('Nº ' + (inv.number || '—') + ' · ' + monthLabel(inv.month), R - col, 11, true, 0, 14, col);
   paragraph(inv.sentAt ? 'Enviado em ' + fmtDateTime(inv.sentAt) : 'Documento ainda não enviado', R - col, 9.5, false, 0.4, 13, col);
+  paragraph('Situação: ' + (PAY_LABEL[invoicePayStatus(inv)] || '—'), R - col, 9.5, false, 0.4, 13, col);
   y = Math.min(y, leftEnd);
   space(18);
   rule(0.88);
@@ -207,10 +208,15 @@ function receiptPdf(inv) {
     txt('PEÇAS E MATERIAIS', PDF_M, 8.5, true, 0.45);
     space(17);
     partItems.forEach(p => {
-      ensure(34);
-      txt(p.name, PDF_M, 10.5, true, 0);
+      const nameLines = pdfWrap(p.name, R - PDF_M - 96, 10.5, true);
+      ensure(34 + (nameLines.length - 1) * 14);
+      txt(nameLines[0], PDF_M, 10.5, true, 0);
       txtR(money(p.value), R, 10.5, true, 0);
       space(14);
+      for (let i = 1; i < nameLines.length; i++) {
+        txt(nameLines[i], PDF_M, 10.5, true, 0);
+        space(14);
+      }
       txt(String(p.qty) + ' un  ·  ' + fmtDate(p.date), PDF_M, 9, false, 0.42);
       space(16);
     });
@@ -236,6 +242,18 @@ function receiptPdf(inv) {
   rule(0.88);
   space(22);
   totalLine('TOTAL', money(inv.total), true, 13);
+
+  const payStatus = invoicePayStatus(inv);
+  if (payStatus === 'parcial' || payStatus === 'pago') {
+    ensure(40);
+    totalLine('Recebido', money(invoiceReceived(inv)));
+    if (payStatus === 'parcial') totalLine('Saldo a receber', money(invoiceBalance(inv)), true);
+  }
+  if (payStatus === 'cancelado') {
+    ensure(28);
+    paragraph('Documento cancelado em ' + fmtDateTime(inv.cancelledAt)
+      + (inv.cancelReason ? ' · ' + inv.cancelReason : ''), R - PDF_M, 9.5, false, 0.4, 13);
+  }
 
   /* pagamento */
   if (pay.pix || pay.bank) {

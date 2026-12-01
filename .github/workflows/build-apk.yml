@@ -55,6 +55,9 @@ jobs:
           done
           echo "scripts ok"
 
+      - name: Rodar testes do núcleo financeiro
+        run: node tests/finance.test.js
+
       - name: Conferir keystore de release
         run: |
           set -e
@@ -114,7 +117,8 @@ jobs:
             O APK oficial é assinado com a chave de release do TechGestor e pode ser instalado
             sobre a versão anterior com a mesma assinatura, preservando os dados do aparelho.
 
-            Correções desta versão: as confirmações em Ajustes e no cofre voltaram a abrir,
-            o botão Voltar do Android navega dentro do app, a numeração dos comprovantes não
-            repete, o teclado do cofre destrava sozinho e "Apagar todos os dados" também
-            remove as cópias automáticas do aparelho.
+            Nesta versão: pagamentos parciais com saldo e histórico, comprovantes complementares
+            para atendimentos novos, bloqueio de itens já pagos com estorno, cancelamento no lugar
+            da exclusão, arquivamento de clientes, tempo mínimo de cobrança, retornos gratuitos,
+            cronômetro com cancelamento e relógio monotônico, estoque com estorno e arquivamento,
+            e validação completa de backups com tela de recuperação.
