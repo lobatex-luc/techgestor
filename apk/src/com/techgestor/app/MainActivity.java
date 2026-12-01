@@ -1,8 +1,12 @@
 package com.techgestor.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -15,11 +19,15 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -45,7 +53,9 @@ import java.util.Map;
 public class MainActivity extends Activity {
 
     private static final String ORIGIN = "https://techgestor.local/";
+    private static final int OPEN_BACKUP = 1;
     private WebView web;
+    private ValueCallback<Uri[]> backupSelection;
 
     private static final Map<String, String> MIME = new HashMap<>();
     static {
@@ -87,6 +97,58 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new ShareBridge(), "AndroidShare");
         web.addJavascriptInterface(new BackupBridge(), "AndroidBackup");
 
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                DialogInterface.OnClickListener respond = new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int button) {
+                        if (button == DialogInterface.BUTTON_POSITIVE) result.confirm();
+                        else result.cancel();
+                    }
+                };
+                AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("TechGestor")
+                        .setMessage(message)
+                        .setPositiveButton("Confirmar", respond)
+                        .setNegativeButton("Cancelar", respond)
+                        .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                            @Override
+                            public void onCancel(DialogInterface dialog) {
+                                result.cancel();
+                            }
+                        })
+                        .create();
+                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                dialog.show();
+                return true;
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                if (backupSelection != null) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+                backupSelection = callback;
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                picker.addCategory(Intent.CATEGORY_OPENABLE);
+                picker.setType("*/*");
+                picker.putExtra(Intent.EXTRA_MIME_TYPES,
+                        new String[]{"application/json", "text/plain", "application/octet-stream"});
+                try {
+                    startActivityForResult(picker, OPEN_BACKUP);
+                } catch (ActivityNotFoundException e) {
+                    finishBackupSelection(null);
+                    Toast.makeText(MainActivity.this,
+                            "Não foi possível abrir o seletor de arquivos.",
+                            Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            }
+        });
+
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -106,6 +168,21 @@ public class MainActivity extends Activity {
 
         setContentView(web);
         web.loadUrl(ORIGIN + "index.html");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != OPEN_BACKUP) return;
+        Uri file = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        if (file != null && !ContentResolver.SCHEME_CONTENT.equals(file.getScheme())) file = null;
+        finishBackupSelection(file);
+    }
+
+    private void finishBackupSelection(Uri file) {
+        ValueCallback<Uri[]> callback = backupSelection;
+        backupSelection = null;
+        if (callback != null) callback.onReceiveValue(file == null ? null : new Uri[]{file});
     }
 
     /**
@@ -382,6 +459,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        finishBackupSelection(null);
         if (web != null) {
             web.destroy();
             web = null;
