@@ -16,9 +16,10 @@ function invoiceSnapshot(inv) {
   };
 }
 
-function invoiceDoc(c, mk, data, number, status, sentAt) {
-  const tech = DB.settings.tech;
-  const pay = DB.settings.pay || {};
+function invoiceDoc(c, mk, data, number, status, saved) {
+  const tech = (saved && saved.tech) || DB.settings.tech;
+  const pay = (saved && saved.pay) || DB.settings.pay || {};
+  const sentAt = saved && saved.sentAt;
   const services = data.items.length
     ? data.items.map(it => `<div class="inv-item">
         <div class="ii-main"><strong>${esc(it.desc)}</strong><span>${fmtDate(it.date)} · ${hnum(it.hours)} h × ${money(it.rate)}${it.chamado ? ' · chamado ' + esc(it.chamado) : ''}</span></div>
@@ -63,6 +64,9 @@ function invoicesView() {
   const mk = S.month;
   const rows = DB.clients.map(c => {
     const inv = DB.invoices.find(i => i.clientId === c.id && i.month === mk);
+    if (inv && inv.status === 'pago') {
+      return { c, hours: inv.hours, parts: inv.parts, total: inv.total, inv };
+    }
     return { c, hours: hoursOf(c.id, mk), parts: partsOf(c.id, mk), total: totalFor(c.id, mk), inv };
   }).filter(r => r.total > 0 || r.inv);
   const monthTotal = sum(rows, r => r.total);
@@ -124,7 +128,7 @@ function invoicesView() {
     </select>
     <div class="list">
       ${history.length ? history.map(inv => {
-        const cli = get.client(inv.clientId);
+        const cli = invoiceClient(inv);
         return `<button class="li" data-act="view-invoice" data-id="${inv.id}">
           <div class="avatar">${ico('receipt')}</div>
           <div class="li-main">
@@ -142,23 +146,26 @@ function invoicePreviewView(clientId, mk) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente não encontrado', ''));
   const inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
-  /* Pago: mostra exatamente o documento gravado, não o recálculo do mês. */
   const paid = !!inv && inv.status === 'pago';
-  const data = paid ? invoiceSnapshot(inv) : invoiceData(c, mk);
+  const recorded = !!inv && inv.status !== 'pendente';
+  const live = paid ? null : invoiceData(c, mk);
+  const data = recorded ? invoiceSnapshot(inv) : live;
   const number = inv ? inv.number : peekNumber();
   const status = inv ? inv.status : 'pendente';
-  const canSend = data.total > 0;
+  const canSend = (paid ? data : live).total > 0;
+  const shareLabel = paid ? 'Compartilhar comprovante' : recorded ? 'Atualizar e enviar' : 'Enviar comprovante';
   const content = `
-    ${invoiceDoc(c, mk, data, number, status, inv ? inv.sentAt : null)}
+    ${invoiceDoc(recorded ? invoiceClient(inv) : c, mk, data, number, status, recorded ? inv : null)}
     ${paid ? `<div class="alert ok">${ico('check')}<div><strong>Comprovante pago</strong><span>Este documento está fechado: lançamentos novos ou editados não alteram os valores acima.</span></div></div>` : ''}
     <div class="card">
-      <label class="field"><span>Número do comprovante (opcional)</span>
+      ${paid ? '' : `<label class="field"><span>Número do comprovante (opcional)</span>
         <input class="input" id="invoiceNumber" value="${esc(number)}" placeholder="Ex.: 0045">
-      </label>
+      </label>`}
       <p class="hint" style="margin-top:8px">O envio abre o compartilhamento com o PDF e o texto pronto.${c.email ? ' Destinatário: ' + esc(c.email) + '.' : ' Este cliente não tem e-mail cadastrado — escolha o destinatário ao compartilhar.'}</p>
+      ${recorded && !paid ? '<p class="hint">Atualizar e enviar usa os lançamentos atuais do mês.</p>' : ''}
     </div>
     <div class="stack">
-      <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} Enviar comprovante</button>
+      <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} ${shareLabel}</button>
       ${canSend ? '' : '<p class="hint center">Não há horas ou peças neste mês para enviar.</p>'}
       ${inv ? '' : `<button class="btn btn-soft" data-act="save-invoice" data-id="${c.id}" data-month="${mk}">Salvar como pendente</button>`}
       ${inv && inv.status !== 'pago' ? `<button class="btn btn-soft" data-act="pay-invoice" data-id="${inv.id}">${ico('check')} Marcar como pago</button>` : ''}
@@ -172,14 +179,14 @@ function invoicePreviewView(clientId, mk) {
 function invoiceView(id) {
   const inv = get.invoice(id);
   if (!inv) return shell({ title: 'Comprovante', back: true }, emptyBox('Comprovante não encontrado', ''));
-  const c = get.client(inv.clientId);
+  const c = invoiceClient(inv);
   if (!c) return shell({ title: 'Comprovante', back: true }, emptyBox('Cliente removido', ''));
   const data = invoiceSnapshot(inv);
   const content = `
-    ${invoiceDoc(c, inv.month, data, inv.number, inv.status, inv.sentAt)}
+    ${invoiceDoc(c, inv.month, data, inv.number, inv.status, inv)}
     <div class="card">
       <div class="kv"><span>Status</span><strong>${statusBadge(inv.status)}</strong></div>
-      <div class="kv"><span>E-mail do cliente</span><strong>${esc(c.email || 'não cadastrado')}</strong></div>
+      <div class="kv"><span>E-mail do cliente</span><strong>${esc((get.client(inv.clientId) || {}).email || 'não cadastrado')}</strong></div>
       <div class="kv"><span>Último envio</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
     </div>
     <div class="stack">
@@ -199,7 +206,9 @@ function sentView(invoiceId) {
     <div class="sent">
       <div class="sent-ico">${ico('mail')}</div>
       <h2>Comprovante preparado</h2>
-      <p>O comprovante de ${monthLabel(inv.month)} foi montado com o PDF em ${esc(c && c.name ? c.name : 'nome do cliente')}. Escolha o aplicativo de e-mail e confirme o envio.</p>
+      <p>${inv.status === 'pendente'
+        ? 'Envie o comprovante pelo aplicativo de sua escolha. Depois, volte ao TechGestor para registrar o envio.'
+        : 'Compartilhe o comprovante pelo aplicativo de sua escolha.'}</p>
     </div>
     <div class="card">
       <div class="kv"><span>Destinatário</span><strong>${esc(c && c.email ? c.email : '—')}</strong></div>
@@ -210,7 +219,8 @@ function sentView(invoiceId) {
     </div>
     <div class="alert info">${ico('alert')}<div><strong>Se o compartilhamento não abriu</strong><span>Copie o comprovante em texto e cole na conversa ou no e-mail que preferir.</span></div></div>
     <div class="stack">
-      <button class="btn btn-primary btn-lg" data-act="tab" data-tab="faturas">Concluir</button>
+      ${inv.status === 'pendente' ? `<button class="btn btn-primary btn-lg" data-act="mark-sent" data-id="${inv.id}">${ico('check')} Marcar como enviado</button>` : ''}
+      <button class="btn ${inv.status === 'pendente' ? 'btn-ghost' : 'btn-primary'} btn-lg" data-act="tab" data-tab="faturas">${inv.status === 'pendente' ? 'Voltar aos comprovantes' : 'Concluir'}</button>
       <button class="btn btn-ghost" data-act="copy-receipt" data-id="${inv.id}">${ico('copyText')} Copiar comprovante</button>
       <button class="btn btn-ghost" data-act="view-invoice" data-id="${inv.id}">Ver comprovante</button>
     </div>`;
