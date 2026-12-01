@@ -107,6 +107,12 @@ function normalize(raw) {
     clientId: str(e.clientId),
     date: /^\d{4}-\d{2}-\d{2}/.test(str(e.date)) ? str(e.date).slice(0, 10) : todayISO(),
     hours: num(e.hours),
+    workedMinutes: e.workedMinutes == null ? null : num(e.workedMinutes),
+    billedMinutes: e.billedMinutes == null ? null : num(e.billedMinutes),
+    arrival: str(e.arrival),
+    departure: str(e.departure),
+    returnOf: str(e.returnOf),
+    returnDate: str(e.returnDate),
     rate: e.rate == null ? null : num(e.rate),
     description: str(e.description),
     chamado: str(e.chamado),
@@ -222,6 +228,8 @@ function loadTimer() {
       desc: str(t.desc) || 'Serviço técnico',
       chamado: str(t.chamado),
       acc: Math.max(0, Number(t.acc) || 0),
+      firstStart: Number(t.firstStart) || 0,
+      pausedAt: Number(t.pausedAt) || 0,
       startedAt: Number(t.startedAt) || Date.now(),
       running: !!t.running
     };
@@ -263,8 +271,7 @@ function uid(prefix) {
 function pad(n) {
   return String(n).padStart(2, '0');
 }
-function todayISO() {
-  const d = new Date();
+function todayISO(d = new Date()) {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 function curMonth() {
@@ -365,6 +372,22 @@ function rateOf(clientId) {
   const c = get.client(clientId);
   return c ? num(c.rate) : 0;
 }
+function billedMinutes(e) {
+  return e.billedMinutes == null ? Math.round(num(e.hours) * 6000) / 100 : e.billedMinutes;
+}
+function entryValue(e) {
+  if (e.billedMinutes == null) return lineAmount(entryRate(e), e.hours);
+  const cents = Math.round(entryRate(e) * 100);
+  return Math.round(cents * Math.round(e.billedMinutes * 100) / 6000) / 100;
+}
+function visitSummary(e) {
+  const details = [];
+  if (e.returnOf) details.push(e.returnDate ? 'Retorno da visita de ' + fmtDate(e.returnDate) : 'Retorno');
+  if (e.arrival && e.departure) details.push(e.arrival + ' – ' + e.departure);
+  if (e.workedMinutes != null) details.push(hnum(e.workedMinutes) + ' min trabalhados');
+  if (e.billedMinutes != null) details.push(hnum(e.billedMinutes) + ' min cobrados');
+  return details.join(' · ');
+}
 function entryRate(e) {
   return e.rate == null ? rateOf(e.clientId) : num(e.rate);
 }
@@ -378,7 +401,7 @@ function hoursOf(clientId, mk) {
 }
 /* Valor das horas com o preço congelado no dia do lançamento. */
 function hoursValueOf(clientId, mk) {
-  return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), e => lineAmount(entryRate(e), e.hours));
+  return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), entryValue);
 }
 function movePrice(m) {
   if (m.salePrice != null) return num(m.salePrice);
@@ -431,7 +454,8 @@ function invoiceData(c, mk) {
         chamado: str(e.chamado),
         hours: num(e.hours),
         rate,
-        value: lineAmount(rate, e.hours)
+        visit: visitSummary(e),
+        value: entryValue(e)
       };
     });
   const parts = DB.moves
@@ -539,7 +563,7 @@ function receiptText(inv) {
   lines.push('');
   lines.push('SERVIÇOS');
   (inv.items || []).forEach(i => {
-    lines.push('- ' + fmtDate(i.date) + ' · ' + i.desc + (i.chamado ? ' · chamado ' + i.chamado : '') + ' · ' + hnum(i.hours) + ' h × ' + money(i.rate) + ' = ' + money(i.value));
+    lines.push('- ' + fmtDate(i.date) + ' · ' + i.desc + (i.visit ? ' · ' + i.visit : '') + (i.chamado ? ' · chamado ' + i.chamado : '') + ' · ' + hnum(i.hours) + ' h × ' + money(i.rate) + ' = ' + money(i.value));
   });
   if (!(inv.items || []).length) lines.push('- Nenhum serviço lançado.');
   if ((inv.partItems || []).length) {

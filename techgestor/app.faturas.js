@@ -22,7 +22,7 @@ function invoiceDoc(c, mk, data, number, status, saved) {
   const sentAt = saved && saved.sentAt;
   const services = data.items.length
     ? data.items.map(it => `<div class="inv-item">
-        <div class="ii-main"><strong>${esc(it.desc)}</strong><span>${fmtDate(it.date)} · ${hnum(it.hours)} h × ${money(it.rate)}${it.chamado ? ' · chamado ' + esc(it.chamado) : ''}</span></div>
+        <div class="ii-main"><strong>${esc(it.desc)}</strong>${it.visit ? '<span>' + esc(it.visit) + '</span>' : ''}<span>${fmtDate(it.date)} · ${hnum(it.hours)} h × ${money(it.rate)}${it.chamado ? ' · chamado ' + esc(it.chamado) : ''}</span></div>
         <div class="ii-val">${money(it.value)}</div>
       </div>`).join('')
     : `<div class="inv-item"><div class="ii-main"><span>Nenhum serviço lançado neste mês.</span></div></div>`;

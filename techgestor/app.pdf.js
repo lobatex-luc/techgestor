@@ -198,6 +198,7 @@ function receiptPdf(inv) {
     }
     txt(fmtDate(it.date) + '  ·  ' + hnum(it.hours) + ' h × ' + money(it.rate) + (it.chamado ? '  ·  chamado ' + it.chamado : ''), PDF_M, 9, false, 0.42);
     space(16);
+    if (it.visit) paragraph(it.visit, R - PDF_M, 9, false, 0.42, 13);
   });
 
   const partItems = inv.partItems || [];

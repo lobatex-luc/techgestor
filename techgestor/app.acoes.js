@@ -6,7 +6,7 @@ function view(sc) {
     case 'clientes': return clientsView();
     case 'cliente': return clientView(sc.id);
     case 'clienteForm': return clientFormView(sc.id);
-    case 'horasForm': return hoursFormView(sc.clientId, sc.entryId);
+    case 'horasForm': return hoursFormView(sc.clientId, sc.entryId, sc.copyId);
     case 'estoque': return stockView();
     case 'item': return itemView(sc.id);
     case 'itemForm': return itemFormView(sc.id);
@@ -28,14 +28,35 @@ function currentScreen() {
   return S.stack[S.stack.length - 1];
 }
 
+let captureMode = null;
+let captureRequest = 0;
+let secureReady = false;
+
+window.techGestorScreenProtected = request => {
+  if (request !== captureRequest || !captureMode) return;
+  secureReady = true;
+  render();
+};
+
 function render() {
   document.documentElement.dataset.theme = DB.settings.theme === 'dark' ? 'dark' : 'light';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', DB.settings.theme === 'dark' ? '#0b1220' : '#f4f6fb');
   const sc = currentScreen();
+  const privacy = window.AndroidPrivacy;
+  const sensitive = ['senhas', 'senha', 'senhaForm', 'config', 'onboarding'].includes(sc.name);
+  const changed = privacy && sensitive !== captureMode;
+  if (changed) {
+    captureMode = sensitive;
+    captureRequest++;
+    secureReady = false;
+    if (sensitive) privacy.setProtected(true, captureRequest);
+  }
+  if (privacy && sensitive && !secureReady) return;
   const key = JSON.stringify(sc);
   S.listRender = null;
   appEl.innerHTML = view(sc);
+  if (changed && !sensitive) privacy.setProtected(false, captureRequest);
   if (key !== S.lastScreen) {
     S.lastScreen = key;
     window.scrollTo(0, 0);
@@ -73,37 +94,50 @@ function startTimer(clientId) {
     toast('O cronômetro anterior foi descartado.');
   }
   const acc = S.timer && S.timer.clientId === clientId ? S.timer.acc : 0;
-  S.timer = { clientId, desc, chamado, acc, startedAt: Date.now(), running: true };
+  const now = Date.now();
+  const firstStart = S.timer ? S.timer.firstStart : now;
+  S.timer = { clientId, desc, chamado, acc, firstStart, startedAt: now, running: true };
   saveTimer();
   render();
 }
 function pauseTimer() {
   if (!S.timer || !S.timer.running) return;
   S.timer.acc = timerElapsed();
+  S.timer.pausedAt = Date.now();
   S.timer.running = false;
   saveTimer();
   render();
 }
 function stopTimer(clientId) {
   if (!S.timer || S.timer.clientId !== clientId) return;
-  const hours = Math.round(timerElapsed() / 36000) / 100;
-  if (hours < 0.01) {
+  const elapsed = timerElapsed();
+  const minutes = Math.round(elapsed / 600) / 100;
+  const hours = minutes / 60;
+  if (elapsed < 18000) {
     toast('O tempo ainda é muito curto para lançar.');
     return;
   }
-  DB.entries.push({
+  const start = S.timer.firstStart || (S.timer.running && !S.timer.acc ? S.timer.startedAt : 0);
+  const end = S.timer.running ? Date.now() : S.timer.pausedAt;
+  const clock = ms => pad(new Date(ms).getHours()) + ':' + pad(new Date(ms).getMinutes());
+  const entry = {
     id: uid('entry'),
     clientId,
-    date: todayISO(),
+    date: todayISO(new Date(start || end || Date.now())),
+    arrival: start && end ? clock(start) : '',
+    departure: start && end ? clock(end) : '',
+    workedMinutes: minutes,
+    billedMinutes: minutes,
     hours,
     rate: rateOf(clientId),
     description: str(S.timer.desc).trim() || 'Serviço técnico',
     chamado: str(S.timer.chamado).trim(),
     source: 'timer'
-  });
+  };
+  if (!saveDB({ ...DB, entries: [...DB.entries, entry] })) return;
   S.timer = null;
   saveTimer();
-  persist();
+  S.month = entry.date.slice(0, 7);
   render();
   const c = get.client(clientId);
   toast(`${hnum(hours)} h lançadas${c ? ' para ' + c.name : ''}.`);
@@ -305,6 +339,11 @@ document.addEventListener('click', ev => {
     case 'new-hours':
       push({ name: 'horasForm', clientId: id });
       break;
+    case 'return-entry': {
+      const original = DB.entries.find(x => x.id === id);
+      if (original) push({ name: 'horasForm', clientId: original.clientId, copyId: original.id });
+      break;
+    }
     case 'edit-entry': {
       const e = DB.entries.find(x => x.id === id);
       if (!e) break;
@@ -633,6 +672,20 @@ document.addEventListener('change', ev => {
 
 document.addEventListener('input', ev => {
   const el = ev.target;
+  if (el.form && el.form.dataset.form === 'horas') {
+    const fields = el.form.elements;
+    const worked = fields.workedMinutes;
+    const billed = fields.billedMinutes;
+    if (el === billed) el.form.dataset.manualBill = billed.value === '' ? '' : '1';
+    if ((el === fields.arrival || el === fields.departure) && fields.arrival.value && fields.departure.value) {
+      const minuteOfDay = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+      const difference = minuteOfDay(fields.departure.value) - minuteOfDay(fields.arrival.value);
+      worked.value = difference < 0 ? difference + 1440 : difference;
+    }
+    if (el !== billed && [fields.arrival, fields.departure, worked].includes(el) && !el.form.dataset.manualBill) {
+      billed.value = worked.value;
+    }
+  }
   if (S.timer && (el.id === 'timerDesc' || el.id === 'timerChamado')) {
     const screen = currentScreen();
     if (screen.name === 'cliente' && screen.id === S.timer.clientId) {
@@ -722,30 +775,35 @@ document.addEventListener('submit', async ev => {
   }
 
   if (kind === 'horas') {
-    const hours = num(data.hours);
-    if (!id || hours <= 0) return toast('Informe as horas trabalhadas.');
-    const entryId = form.dataset.entry || '';
-    const payload = {
+    const worked = num(data.workedMinutes);
+    const billed = num(data.billedMinutes);
+    if (!get.client(id) || worked <= 0 || billed <= 0) return toast('Informe os minutos trabalhados e cobrados.');
+    if (!!data.arrival !== !!data.departure) return toast('Preencha os dois horários ou deixe ambos em branco.');
+    const entryId = form.dataset.entry;
+    const clientEntry = key => DB.entries.find(e => e.id === key && e.clientId === id);
+    const current = entryId ? clientEntry(entryId) : null;
+    const copyId = currentScreen().copyId;
+    const original = copyId ? clientEntry(copyId) : null;
+    if ((entryId && !current) || (copyId && !original)) return toast('Atendimento não encontrado.');
+    const entry = {
+      ...(current || { id: uid('entry'), clientId: id, rate: rateOf(id), source: 'manual' }),
+      returnOf: original ? original.returnOf || original.id : (current && current.returnOf) || '',
+      returnDate: original ? original.returnDate || original.date : (current && current.returnDate) || '',
       date: text(data.date) || todayISO(),
-      hours,
+      arrival: text(data.arrival),
+      departure: text(data.departure),
+      workedMinutes: worked,
+      billedMinutes: billed,
+      hours: billed / 60,
       description: text(data.description) || 'Serviço técnico',
       chamado: text(data.chamado)
     };
-    const cur = entryId ? DB.entries.find(x => x.id === entryId) : null;
-    if (cur) {
-      Object.assign(cur, payload);
-    } else {
-      DB.entries.push(Object.assign({
-        id: uid('entry'),
-        clientId: id,
-        rate: rateOf(id),
-        source: 'manual'
-      }, payload));
-    }
-    persist();
+    const entries = current ? DB.entries.map(e => e === current ? entry : e) : [...DB.entries, entry];
+    if (!saveDB({ ...DB, entries })) return;
+    S.month = entry.date.slice(0, 7);
     S.stack.pop();
     render();
-    toast(cur ? `Lançamento atualizado: ${hnum(hours)} h.` : `${hnum(hours)} h lançadas.`);
+    toast(current ? 'Alterações salvas.' : 'Atendimento registrado.');
     return;
   }
 

@@ -704,3 +704,8 @@ textarea.input { height: auto; min-height: 88px; padding: 11px 12px; resize: ver
 @media (min-width: 520px) {
   .app { min-height: 100dvh; }
 }
+
+.visit-entry { flex-wrap: wrap; }
+.visit-entry .entry-main { overflow-wrap: anywhere; }
+.visit-actions { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.visit-actions .mini-del { margin-left: auto; min-width: 40px; min-height: 40px; }

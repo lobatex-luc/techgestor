@@ -215,18 +215,21 @@ function clientView(id) {
     </div>
     <div class="list">
       ${entries.length ? entries.map(e => `
-        <div class="entry">
+        <div class="entry visit-entry">
           <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('clock')}</div>
           <div class="entry-main">
             <strong>${esc(e.description || 'Serviço')}</strong>
             <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}${e.chamado ? ' · chamado ' + esc(e.chamado) : ''}</span>
+            <span>${esc(visitSummary(e))}</span>
           </div>
           <div class="entry-end">
-            <strong>${money(lineAmount(entryRate(e), e.hours))}</strong>
+            <strong>${money(entryValue(e))}</strong>
             <span>${hnum(e.hours)} h</span>
           </div>
-          <button class="mini-del" data-act="edit-entry" data-id="${e.id}" aria-label="Editar lançamento">${ico('edit')}</button>
-          <button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button>
+          <div class="visit-actions">
+          <button class="btn btn-sm btn-ghost" data-act="edit-entry" data-id="${e.id}" aria-label="Editar lançamento">${ico('edit')} Editar</button>
+          <button class="btn btn-sm btn-soft" data-act="return-entry" data-id="${esc(e.id)}">Duplicar para retorno</button>
+          <button class="mini-del" data-act="del-entry" data-id="${e.id}" aria-label="Excluir lançamento">${ico('trash')}</button></div>
         </div>`).join('') : emptyBox('Nenhuma hora em ' + monthLabel(mk), 'Use o cronômetro ou lance as horas manualmente.')}
     </div>
 
@@ -280,11 +283,13 @@ function clientFormView(id) {
   return shell({ title: c ? 'Editar cliente' : 'Novo cliente', back: true }, content);
 }
 
-function hoursFormView(clientId, entryId) {
+function hoursFormView(clientId, entryId, copyId) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Lançar horas', back: true }, emptyBox('Cliente não encontrado', ''));
   const e = entryId ? DB.entries.find(x => x.id === entryId && x.clientId === clientId) : null;
-  const hourLimits = e ? 'step="0.01" min="0.01"' : 'step="0.25" min="0.25"';
+  const original = copyId ? DB.entries.find(x => x.id === copyId && x.clientId === clientId) : null;
+  const template = e || original;
+  const minutes = 'type="number" min="0.01" step="0.01" required inputmode="decimal"';
   const content = `
     <div class="card">
       <div class="kpis">
@@ -292,17 +297,26 @@ function hoursFormView(clientId, entryId) {
         <div><span>Valor/hora</span><strong>${money(e ? entryRate(e) : c.rate)}</strong></div>
       </div>
     </div>
-    <form class="form" data-form="horas" data-id="${c.id}" data-entry="${e ? e.id : ''}">
+    <form class="form" data-form="horas" data-manual-bill="${e && e.workedMinutes != null && e.workedMinutes !== billedMinutes(e) ? '1' : ''}" data-id="${c.id}" data-entry="${e ? e.id : ''}">
       <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${e ? esc(e.date) : todayISO()}" required></label>
-      ${field('Horas', 'hours', e ? String(num(e.hours)) : '', `type="number" ${hourLimits} inputmode="decimal" required placeholder="2,5"`)}
-      <p class="hint" style="margin-top:-4px">Meia hora é 0,5. Para fechar um tempo curto no mínimo combinado (ex.: 20 min → 30 min), ajuste aqui.</p>
-      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(e ? e.description : '')}</textarea></label>
-      ${field('Nº do chamado (opcional)', 'chamado', e ? e.chamado : '', 'placeholder="Ex.: 2014785"')}
-      <p class="hint" style="margin-top:-4px">Em retorno ou segunda ida, use o mesmo chamado da primeira visita. Cada visita fica com o seu próprio tempo.</p>
+      <div class="formgrid">
+        ${field('Chegada', 'arrival', e && e.arrival, 'type="time"')}
+        ${field('Saída', 'departure', e && e.departure, 'type="time"')}
+      </div>
+      <p class="hint">Os horários calculam os minutos trabalhados. Uma saída anterior à chegada conta como dia seguinte.</p>
+      <div class="formgrid">
+        ${field('Tempo trabalhado (min)', 'workedMinutes', e ? (e.workedMinutes ?? billedMinutes(e)) : '', minutes)}
+        ${field('Tempo cobrado (min)', 'billedMinutes', e ? billedMinutes(e) : '', minutes)}
+      </div>
+      <p class="hint">Para cobrar o mínimo combinado, ajuste o tempo cobrado. Exemplo: 20 minutos trabalhados e 30 cobrados.</p>
+      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(template ? template.description : '')}</textarea></label>
+      ${field('Nº do chamado (opcional)', 'chamado', template ? template.chamado : '', 'placeholder="Ex.: 2014785"')}
+      <p class="hint" style="margin-top:-4px">${original ? 'Retorno vinculado à visita de ' + fmtDate(original.returnDate || original.date) + '.' : 'O número do chamado aparece no comprovante.'}</p>
+      ${e && e.workedMinutes == null ? '<p class="hint">Este registro antigo guardava apenas as horas cobradas. Confira o tempo trabalhado antes de salvar.</p>' : ''}
       <div class="form-actions">
         <button class="btn btn-primary btn-lg" type="submit">${ico('check')} ${e ? 'Salvar alteração' : 'Lançar horas'}</button>
       </div>
       <p class="hint center">O valor é calculado com o valor/hora do cliente no momento do lançamento.</p>
     </form>`;
-  return shell({ title: e ? 'Editar lançamento' : 'Lançar horas', subtitle: c.name, back: true }, content);
+  return shell({ title: e ? 'Editar lançamento' : original ? 'Registrar retorno' : 'Lançar horas', subtitle: c.name, back: true }, content);
 }
