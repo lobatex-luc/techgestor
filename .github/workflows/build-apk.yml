@@ -113,3 +113,8 @@ jobs:
             Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` em Assets.
             O APK oficial é assinado com a chave de release do TechGestor e pode ser instalado
             sobre a versão anterior com a mesma assinatura, preservando os dados do aparelho.
+
+            Correções desta versão: as confirmações em Ajustes e no cofre voltaram a abrir,
+            o botão Voltar do Android navega dentro do app, a numeração dos comprovantes não
+            repete, o teclado do cofre destrava sozinho e "Apagar todos os dados" também
+            remove as cópias automáticas do aparelho.

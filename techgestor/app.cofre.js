@@ -120,9 +120,18 @@ async function setVaultPin(pin) {
   await loadSecrets(made.key);
 }
 
+/* Quando o bloqueio por tentativas erradas termina, a tela se redesenha
+   sozinha: sem isso os botões continuavam desabilitados para sempre. */
+let lockWakeAt = 0;
+setInterval(() => {
+  if (!lockWakeAt || Date.now() < lockWakeAt) return;
+  lockWakeAt = 0;
+  if (!S.vault && S.tab === 'senhas' && currentScreen().name === 'senhas') render();
+}, 1000);
 function lockView() {
   const dots = [0, 1, 2, 3].map(i => `<span class="pindot ${i < S.pin.length ? 'on' : ''}"></span>`).join('');
   const wait = lockWaitMs();
+  lockWakeAt = wait > 0 ? Date.now() + wait : 0;
   const locked = wait > 0;
   const hint = locked
     ? `Teclado bloqueado por ${Math.ceil(wait / 1000)} s — muitas tentativas erradas.`

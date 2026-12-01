@@ -429,6 +429,12 @@ function timerElapsed() {
   const running = S.timer.running ? Math.max(0, Date.now() - S.timer.startedAt) : 0;
   return S.timer.acc + running;
 }
+/* Clientes com serviços no mês que ainda não têm comprovante gerado. */
+function missingInvoices(mk) {
+  return DB.clients.filter(c =>
+    !DB.invoices.some(i => i.clientId === c.id && i.month === mk) && totalFor(c.id, mk) > 0
+  );
+}
 function pendingClients(mk) {
   return DB.clients.filter(c => {
     const inv = DB.invoices.find(i => i.clientId === c.id && i.month === mk);
@@ -499,6 +505,22 @@ function saveInvoiceChanges(change) {
   return result && saveDB(draft) ? result : null;
 }
 
+/* Número do comprovante: usa o informado, mas nunca repete um já existente. */
+function invoiceNumber(draft, wanted) {
+  const seq = Math.max(1, Number(draft.settings.nextInvoice) || 1);
+  const raw = String(wanted == null ? '' : wanted).trim();
+  const taken = n => draft.invoices.some(i => i.number === n);
+  if (raw && !taken(raw)) {
+    const numeric = Number(raw);
+    draft.settings.nextInvoice = Math.max(seq, isFinite(numeric) && numeric > 0 ? numeric + 1 : seq);
+    return raw;
+  }
+  let n = seq;
+  while (taken(String(n).padStart(4, '0'))) n += 1;
+  draft.settings.nextInvoice = n + 1;
+  return String(n).padStart(4, '0');
+}
+
 function buildInvoice(draft, clientId, mk, { number } = {}) {
   const c = get.client(clientId);
   if (!c) return null;
@@ -512,15 +534,15 @@ function buildInvoice(draft, clientId, mk, { number } = {}) {
       id: uid('inv'),
       clientId,
       month: mk,
-      number: number || peekNumber(draft.settings.nextInvoice),
+      number: invoiceNumber(draft, number),
       status: 'pendente',
       createdAt: now,
       sentAt: null
     };
     draft.invoices.push(inv);
-    draft.settings.nextInvoice = (Number(draft.settings.nextInvoice) || 1) + 1;
+    /* O número (e o avanço da sequência) é reservado em invoiceNumber(). */
   } else {
-    if (number) inv.number = number;
+    if (number && number !== inv.number) inv.number = invoiceNumber(draft, number);
     inv.status = 'pendente';
     inv.sentAt = null;
   }
@@ -595,7 +617,7 @@ function mailtoFor(inv, withCopy) {
   const body = receiptText(inv);
   const qs = ['subject=' + encodeURIComponent(subject), 'body=' + encodeURIComponent(body)];
   if (withCopy && tech.email) qs.push('cc=' + encodeURIComponent(tech.email));
-  return 'mailto:' + encodeURIComponent(to) + '?' + qs.join('&');
+  return 'mailto:' + String(to || '').trim() + '?' + qs.join('&');
 }
 
 /* Abre o aplicativo de e-mail. app.envio.js troca por openMail, que

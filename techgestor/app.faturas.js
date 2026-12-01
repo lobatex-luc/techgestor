@@ -73,6 +73,7 @@ function invoicesView() {
   const filter = S.q.invClient || '';
   const target = prevMonth(curMonth());
   const pending = pendingClients(target);
+  const missing = missingInvoices(target);
   const history = DB.invoices
     .filter(i => !filter || i.clientId === filter)
     .slice()
@@ -83,7 +84,7 @@ function invoicesView() {
       <div><strong>Dia ${DB.settings.sendDay}: hora de faturar ${monthLabel(target)}</strong>
       <span>${pending.length} cliente(s) com serviços no mês passado ainda sem envio.</span></div>
     </div>
-    <button class="btn btn-primary btn-lg" data-act="gen-batch">${ico('receipt')} Gerar ${pending.length} comprovante(s) de ${monthShort(target)}</button>` : '';
+    ${missing.length ? `<button class="btn btn-primary btn-lg" data-act="gen-batch">${ico('receipt')} Gerar ${missing.length} comprovante(s) de ${monthShort(target)}</button>` : `<p class="hint center">Todos os comprovantes de ${monthShort(target)} já foram gerados — abra cada um para enviar.</p>`}` : '';
 
   const content = `
     ${monthBar()}

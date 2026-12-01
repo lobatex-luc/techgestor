@@ -83,6 +83,21 @@ function backTo(tab) {
   render();
 }
 
+/* Usado pelo botão Voltar do Android (MainActivity): devolve true quando a
+   tela mudou, para o app não fechar no meio de um formulário. */
+window.techgestorBack = function () {
+  if (S.stack.length > 1) {
+    S.stack.pop();
+    render();
+    return true;
+  }
+  if (S.tab !== 'inicio') {
+    go('inicio');
+    return true;
+  }
+  return false;
+};
+
 /* ---------------------- cronômetro ---------------------- */
 function startTimer(clientId) {
   const input = document.getElementById('timerDesc');
@@ -554,9 +569,9 @@ document.addEventListener('click', ev => {
     }
     case 'gen-batch': {
       const target = prevMonth(curMonth());
-      const pend = pendingClients(target);
+      const pend = missingInvoices(target);
       if (!pend.length) {
-        toast(`Nenhum comprovante pendente em ${monthLabel(target)}.`);
+        toast(`Nenhum comprovante a gerar em ${monthLabel(target)}.`);
         break;
       }
       if (!confirm(`Gerar ${pend.length} comprovante(s) de ${monthLabel(target)}?`)) break;
@@ -633,6 +648,10 @@ document.addEventListener('click', ev => {
     case 'wipe-data':
       if (!confirm('Apagar TODOS os dados deste aplicativo? Não há como recuperar.')) break;
       if (!confirm('Tem certeza? Clientes, horas, estoque, senhas e comprovantes serão apagados.')) break;
+      const copies = backupBridge() ? backupList().slice() : [];
+      copies.forEach(b => { try { removeAutoBackup(b.name); } catch (e) {} });
+      try { localStorage.removeItem(PREIMPORT_KEY); } catch (e) {}
+      S.backups = null;
       DB = emptyDB();
       persist();
       S.timer = null;

@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     private static final int OPEN_BACKUP = 1;
     private WebView web;
     private int screenRequest;
+    private boolean checkingBack;
     private ValueCallback<Uri[]> backupSelection;
 
     private static final Map<String, String> MIME = new HashMap<>();
@@ -120,10 +121,15 @@ public class MainActivity extends Activity {
                             }
                         })
                         .create();
-                if ((getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-                    dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                }
                 dialog.show();
+                /* Só depois de show() a janela do diálogo existe. Consultá-la antes
+                   derrubava o confirm() nas telas protegidas (Ajustes e cofre). */
+                if ((getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    Window dialogWindow = dialog.getWindow();
+                    if (dialogWindow != null) {
+                        dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    }
+                }
                 return true;
             }
 
@@ -498,13 +504,31 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Voltar do Android: volta uma tela dentro do app antes de fechar. */
     @Override
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) {
-            web.goBack();
-        } else {
-            super.onBackPressed();
+        if (web == null) {
+            finish();
+            return;
         }
+        if (web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        if (checkingBack) {
+            finish();
+            return;
+        }
+        checkingBack = true;
+        web.evaluateJavascript(
+                "(function(){try{return !!(window.techgestorBack&&window.techgestorBack());}catch(e){return false;}})()",
+                new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        checkingBack = false;
+                        if (!"true".equals(value)) finish();
+                    }
+                });
     }
 
     @Override

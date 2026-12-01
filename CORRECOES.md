@@ -1,5 +1,24 @@
 # Correções aplicadas
 
+## Versão 2.1.1
+
+- **Confirmações em telas protegidas não travam mais.** Em Ajustes e no cofre
+  o diálogo usava a janela antes de ela existir e estourava um erro: excluir
+  cópia, restaurar backup, apagar todos os dados e excluir credencial ficavam
+  sem resposta. Agora o diálogo abre normalmente.
+- **Botão Voltar do Android** volta uma tela dentro do app (inclusive fecha
+  formulários) antes de sair.
+- **Numeração de comprovante sem repetição**: se o número digitado já existe,
+  o app usa o próximo livre.
+- **Teclado do cofre volta sozinho** quando o bloqueio por tentativas erradas
+  termina.
+- **"Apagar todos os dados" remove também as cópias automáticas** do aparelho e
+  a cópia usada para desfazer a última importação.
+- O lembrete de faturamento não manda mais "gerar" comprovantes já existentes;
+  ele indica abrir e enviar os já gerados.
+- O destinatário do e-mail vai sem codificação no `mailto:` (o `@` deixa de
+  virar `%40`).
+
 ## Versão 2.1.0
 
 - Cada visita pode registrar chegada, saída e minutos trabalhados. O tempo
