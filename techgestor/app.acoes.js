@@ -79,20 +79,16 @@ function startTimer(clientId) {
 }
 function pauseTimer() {
   if (!S.timer || !S.timer.running) return;
-  S.timer.acc += Date.now() - S.timer.startedAt;
+  S.timer.acc = timerElapsed();
   S.timer.running = false;
   saveTimer();
   render();
 }
 function stopTimer(clientId) {
-  if (!S.timer) return;
-  if (S.timer.running) {
-    S.timer.acc += Date.now() - S.timer.startedAt;
-    S.timer.running = false;
-  }
-  const hours = Math.round((S.timer.acc / 3600000) * 100) / 100;
+  if (!S.timer || S.timer.clientId !== clientId) return;
+  const hours = Math.round(timerElapsed() / 36000) / 100;
   if (hours < 0.01) {
-    toast('Tempo muito curto para lançar.');
+    toast('O tempo ainda é muito curto para lançar.');
     return;
   }
   DB.entries.push({
@@ -101,8 +97,8 @@ function stopTimer(clientId) {
     date: todayISO(),
     hours,
     rate: rateOf(clientId),
-    description: S.timer.desc || 'Serviço técnico',
-    chamado: S.timer.chamado || '',
+    description: str(S.timer.desc).trim() || 'Serviço técnico',
+    chamado: str(S.timer.chamado).trim(),
     source: 'timer'
   });
   S.timer = null;
@@ -280,13 +276,20 @@ document.addEventListener('click', ev => {
     case 'del-client': {
       const c = get.client(id);
       if (!c || !confirm(`Excluir "${c.name}" e todos os registros ligados a ele?`)) break;
-      DB.clients = DB.clients.filter(x => x.id !== id);
-      DB.entries = DB.entries.filter(x => x.clientId !== id);
-      DB.creds = DB.creds.filter(x => x.clientId !== id);
-      DB.invoices = DB.invoices.filter(x => x.clientId !== id);
-      DB.moves.forEach(m => { if (m.clientId === id) m.clientId = null; });
+      const previous = DB;
+      DB = {
+        ...DB,
+        clients: DB.clients.filter(x => x.id !== id),
+        entries: DB.entries.filter(x => x.clientId !== id),
+        creds: DB.creds.filter(x => x.clientId !== id),
+        invoices: DB.invoices.filter(x => x.clientId !== id),
+        moves: DB.moves.map(m => m.clientId === id ? { ...m, clientId: null } : m)
+      };
+      if (!persist()) {
+        DB = previous;
+        break;
+      }
       if (S.timer && S.timer.clientId === id) { S.timer = null; saveTimer(); }
-      persist();
       backTo('clientes');
       toast('Cliente excluído.');
       break;
@@ -602,6 +605,14 @@ document.addEventListener('change', ev => {
 
 document.addEventListener('input', ev => {
   const el = ev.target;
+  if (S.timer && (el.id === 'timerDesc' || el.id === 'timerChamado')) {
+    const screen = currentScreen();
+    if (screen.name === 'cliente' && screen.id === S.timer.clientId) {
+      const key = el.id === 'timerDesc' ? 'desc' : 'chamado';
+      S.timer[key] = el.value;
+      saveTimer();
+    }
+  }
   if (el && el.id === 'searchInput') {
     S.q[el.dataset.key || 'default'] = el.value;
     const host = document.getElementById('listHost');
@@ -873,7 +884,9 @@ setInterval(() => {
 /* relógio do cronômetro */
 setInterval(() => {
   const el = document.getElementById('timerClock');
-  if (el) el.textContent = fmtClock(timerElapsed());
+  if (el && S.timer && currentScreen().id === S.timer.clientId) {
+    el.textContent = fmtClock(timerElapsed());
+  }
 }, 500);
 
 render();

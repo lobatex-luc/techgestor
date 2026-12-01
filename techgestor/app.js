@@ -175,13 +175,15 @@ let DB = loadDB();
 function persist() {
   try {
     localStorage.setItem(DB_KEY, JSON.stringify(DB));
-    S.saveError = false;
-    /* app.backup.js grava uma cópia na memória do aparelho, com atraso. */
-    if (typeof scheduleAutoBackup === 'function') scheduleAutoBackup();
   } catch (e) {
     S.saveError = true;
     toast('Não foi possível salvar neste aparelho. Libere espaço antes de continuar.');
+    return false;
   }
+  S.saveError = false;
+  /* app.backup.js grava uma cópia na memória do aparelho, com atraso. */
+  if (typeof scheduleAutoBackup === 'function') scheduleAutoBackup();
+  return true;
 }
 
 /* ---------------------- cronômetro persistido ---------------------- */
@@ -378,9 +380,9 @@ function totalFor(clientId, mk) {
 }
 function timerElapsed() {
   if (!S.timer) return 0;
-  /* Se o relógio do aparelho voltar, o tempo nunca fica negativo. */
-  const ms = S.timer.acc + (S.timer.running ? Date.now() - S.timer.startedAt : 0);
-  return Math.max(0, ms);
+  /* Se o relógio voltar, a sessão atual não reduz o que já foi acumulado. */
+  const running = S.timer.running ? Math.max(0, Date.now() - S.timer.startedAt) : 0;
+  return S.timer.acc + running;
 }
 function pendingClients(mk) {
   return DB.clients.filter(c => {

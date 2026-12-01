@@ -284,6 +284,7 @@ function hoursFormView(clientId, entryId) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Lançar horas', back: true }, emptyBox('Cliente não encontrado', ''));
   const e = entryId ? DB.entries.find(x => x.id === entryId && x.clientId === clientId) : null;
+  const hourLimits = e ? 'step="0.01" min="0.01"' : 'step="0.25" min="0.25"';
   const content = `
     <div class="card">
       <div class="kpis">
@@ -293,7 +294,7 @@ function hoursFormView(clientId, entryId) {
     </div>
     <form class="form" data-form="horas" data-id="${c.id}" data-entry="${e ? e.id : ''}">
       <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${e ? esc(e.date) : todayISO()}" required></label>
-      ${field('Horas', 'hours', e ? String(num(e.hours)) : '', 'type="number" step="0.25" min="0.25" inputmode="decimal" required placeholder="2,5"')}
+      ${field('Horas', 'hours', e ? String(num(e.hours)) : '', `type="number" ${hourLimits} inputmode="decimal" required placeholder="2,5"`)}
       <p class="hint" style="margin-top:-4px">Meia hora é 0,5. Para fechar um tempo curto no mínimo combinado (ex.: 20 min → 30 min), ajuste aqui.</p>
       <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(e ? e.description : '')}</textarea></label>
       ${field('Nº do chamado (opcional)', 'chamado', e ? e.chamado : '', 'placeholder="Ex.: 2014785"')}
