@@ -104,7 +104,7 @@ function pdfFile(pages) {
 
 /* ---------- desenha o comprovante ---------- */
 function receiptPdf(inv) {
-  const c = get.client(inv.clientId);
+  const c = invoiceClient(inv);
   const tech = inv.tech || DB.settings.tech || {};
   const pay = inv.pay || DB.settings.pay || {};
   const R = PDF_W - PDF_M;
@@ -270,7 +270,7 @@ function receiptPdf(inv) {
 
 /* ---------- compartilhamento do arquivo ---------- */
 function pdfFileName(inv) {
-  const c = get.client(inv.clientId);
+  const c = invoiceClient(inv);
   const slug = String(c ? c.name : 'cliente')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')

@@ -1,5 +1,21 @@
 # Correções aplicadas
 
+## Versão 2.0.9
+
+- Excluir uma peça do estoque preserva as saídas já registradas e seus
+  valores nas cobranças dos clientes.
+- Abrir o compartilhamento deixa o comprovante pendente. Depois de enviar,
+  use **Marcar como enviado** no TechGestor para registrar o envio.
+- Comprovantes pagos mantêm o número, os valores e os dados do documento
+  mesmo após editar o cliente ou os dados de pagamento. Comprovantes
+  antigos que não guardavam esses campos passam a preservá-los a partir
+  dos dados disponíveis na atualização.
+- Cada lançamento é arredondado para centavos antes de entrar no total
+  da cobrança, para que o total corresponda às linhas exibidas.
+- A restauração de backup preserva os dados em uso quando o aparelho
+  não consegue gravar a cópia de segurança ou os dados restaurados.
+  Desfazer a importação só consome a cópia anterior depois de salvar.
+
 ## Versão 2.0.8
 
 - O Android exibe a confirmação ao excluir clientes e em outras ações que

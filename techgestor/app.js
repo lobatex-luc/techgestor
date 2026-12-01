@@ -151,9 +151,18 @@ function normalize(raw) {
     rate: i.rate == null ? null : num(i.rate),
     parts: num(i.parts),
     total: num(i.total),
+    client: i.client && typeof i.client === 'object' ? invoiceClientDetails(i.client) : null,
     tech: i.tech && typeof i.tech === 'object' ? i.tech : null,
     pay: i.pay && typeof i.pay === 'object' ? i.pay : null
   }));
+  db.invoices.forEach(inv => {
+    const client = db.clients.find(c => c.id === inv.clientId);
+    if (!inv.client && client) inv.client = invoiceClientDetails(client);
+    if (inv.status === 'pago') {
+      if (!inv.tech) inv.tech = { ...db.settings.tech };
+      if (!inv.pay) inv.pay = { ...db.settings.pay };
+    }
+  });
 
   return db;
 }
@@ -184,6 +193,14 @@ function persist() {
   /* app.backup.js grava uma cópia na memória do aparelho, com atraso. */
   if (typeof scheduleAutoBackup === 'function') scheduleAutoBackup();
   return true;
+}
+
+function saveDB(next) {
+  const previous = DB;
+  DB = next;
+  if (persist()) return true;
+  DB = previous;
+  return false;
 }
 
 /* ---------------------- cronômetro persistido ---------------------- */
@@ -351,12 +368,17 @@ function rateOf(clientId) {
 function entryRate(e) {
   return e.rate == null ? rateOf(e.clientId) : num(e.rate);
 }
+function lineAmount(price, quantity) {
+  const cents = Math.round(num(price) * 100);
+  const hundredths = Math.round(num(quantity) * 100);
+  return Math.round(cents * hundredths / 100) / 100;
+}
 function hoursOf(clientId, mk) {
   return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), e => e.hours);
 }
 /* Valor das horas com o preço congelado no dia do lançamento. */
 function hoursValueOf(clientId, mk) {
-  return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), e => num(e.hours) * entryRate(e));
+  return sum(DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk), e => lineAmount(entryRate(e), e.hours));
 }
 function movePrice(m) {
   if (m.salePrice != null) return num(m.salePrice);
@@ -371,7 +393,7 @@ function moveName(m) {
 function partsOf(clientId, mk) {
   return sum(
     DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk),
-    m => movePrice(m) * num(m.qty)
+    m => lineAmount(movePrice(m), m.qty)
   );
 }
 function totalFor(clientId, mk) {
@@ -391,8 +413,8 @@ function pendingClients(mk) {
     return totalFor(c.id, mk) > 0;
   });
 }
-function peekNumber() {
-  return String(Math.max(1, Number(DB.settings.nextInvoice) || 1)).padStart(4, '0');
+function peekNumber(next = DB.settings.nextInvoice) {
+  return String(Math.max(1, Number(next) || 1)).padStart(4, '0');
 }
 
 /* ---------------------- comprovantes ---------------------- */
@@ -409,7 +431,7 @@ function invoiceData(c, mk) {
         chamado: str(e.chamado),
         hours: num(e.hours),
         rate,
-        value: num(e.hours) * rate
+        value: lineAmount(rate, e.hours)
       };
     });
   const parts = DB.moves
@@ -418,7 +440,7 @@ function invoiceData(c, mk) {
       name: moveName(m),
       qty: m.qty,
       date: m.date,
-      value: movePrice(m) * num(m.qty)
+      value: lineAmount(movePrice(m), m.qty)
     }));
   const hours = sum(items, i => i.hours);
   const hoursValue = sum(items, i => i.value);
@@ -435,17 +457,29 @@ function invoiceData(c, mk) {
   };
 }
 
-function buildInvoice(clientId, mk, opts) {
-  const o = opts || {};
+function invoiceClientDetails(client) {
+  return { name: str(client.name), doc: str(client.doc), address: str(client.address) };
+}
+
+function invoiceClient(inv) {
+  return inv.client || get.client(inv.clientId);
+}
+
+function saveInvoiceChanges(change) {
+  const draft = {
+    ...DB,
+    invoices: DB.invoices.map(inv => ({ ...inv })),
+    settings: { ...DB.settings }
+  };
+  const result = change(draft);
+  return result && saveDB(draft) ? result : null;
+}
+
+function buildInvoice(draft, clientId, mk, { number } = {}) {
   const c = get.client(clientId);
   if (!c) return null;
-  let inv = DB.invoices.find(i => i.clientId === clientId && i.month === mk);
-  /* Comprovante já pago é documento fechado: lançamentos criados ou
-     editados depois do pagamento não reescrevem o que foi enviado. */
-  if (inv && inv.status === 'pago') {
-    if (o.number) inv.number = o.number;
-    return inv;
-  }
+  let inv = draft.invoices.find(i => i.clientId === clientId && i.month === mk);
+  if (inv && inv.status === 'pago') return inv;
   const data = invoiceData(c, mk);
   const now = new Date().toISOString();
 
@@ -454,19 +488,17 @@ function buildInvoice(clientId, mk, opts) {
       id: uid('inv'),
       clientId,
       month: mk,
-      number: o.number || peekNumber(),
-      status: o.send ? 'enviado' : 'pendente',
+      number: number || peekNumber(draft.settings.nextInvoice),
+      status: 'pendente',
       createdAt: now,
-      sentAt: o.send ? now : null
+      sentAt: null
     };
-    DB.invoices.push(inv);
-    DB.settings.nextInvoice = (Number(DB.settings.nextInvoice) || 1) + 1;
+    draft.invoices.push(inv);
+    draft.settings.nextInvoice = (Number(draft.settings.nextInvoice) || 1) + 1;
   } else {
-    if (o.number) inv.number = o.number;
-    if (o.send) {
-      inv.sentAt = now;
-      inv.status = inv.status === 'pago' ? 'pago' : 'enviado';
-    }
+    if (number) inv.number = number;
+    inv.status = 'pendente';
+    inv.sentAt = null;
   }
   inv.items = data.items;
   inv.partItems = data.parts;
@@ -475,6 +507,7 @@ function buildInvoice(clientId, mk, opts) {
   inv.rate = data.rate;
   inv.parts = data.partsTotal;
   inv.total = data.total;
+  inv.client = invoiceClientDetails(c);
   inv.tech = Object.assign({}, DB.settings.tech);
   inv.pay = Object.assign({}, DB.settings.pay);
   return inv;
@@ -488,7 +521,7 @@ function invoiceHoursValue(inv) {
 }
 
 function receiptText(inv) {
-  const c = get.client(inv.clientId);
+  const c = invoiceClient(inv);
   const tech = inv.tech || DB.settings.tech;
   const pay = inv.pay || DB.settings.pay || {};
   const lines = [];

@@ -192,30 +192,42 @@ function readBackupObject(parsed) {
   if (!parsed || typeof parsed !== 'object') throw new Error('formato');
   if (parsed.app && parsed.app !== 'TechGestor') throw new Error('outro app');
   const raw = parsed.data ? parsed.data : parsed;
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.clients) || !raw.settings) throw new Error('formato');
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.clients)
+      || !raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings)) {
+    throw new Error('formato');
+  }
   return raw;
 }
 
 function applyBackup(raw) {
+  const next = normalize(raw);
+  let previousUndo;
   try {
+    previousUndo = localStorage.getItem(PREIMPORT_KEY);
     localStorage.setItem(PREIMPORT_KEY, JSON.stringify(DB));
-  } catch (e) {}
-  DB = normalize(raw);
-  S.key = null;
-  S.secrets = {};
-  S.vault = false;
-  S.pin = '';
-  S.shown.clear();
+  } catch (e) {
+    toast('Não foi possível guardar os dados atuais para desfazer a importação. Libere espaço e tente novamente.');
+    return;
+  }
+  if (!saveDB(next)) {
+    try {
+      if (previousUndo == null) localStorage.removeItem(PREIMPORT_KEY);
+      else localStorage.setItem(PREIMPORT_KEY, previousUndo);
+    } catch (e) {}
+    return;
+  }
+  resetBackupSession();
+  backTo('inicio');
+  toast('Backup restaurado. Desbloqueie o cofre com o PIN do backup.');
+}
+
+function resetBackupSession() {
+  lockVault();
   S.timer = null;
   saveTimer();
   S.backups = null;
   S.q = {};
   S.month = curMonth();
-  S.stack = [{ name: 'inicio' }];
-  S.tab = 'inicio';
-  persist();
-  render();
-  toast('Backup restaurado. Desbloqueie o cofre com o PIN do backup.');
 }
 
 async function importData(file) {
@@ -276,19 +288,15 @@ document.addEventListener('click', ev => {
     case 'del-client': {
       const c = get.client(id);
       if (!c || !confirm(`Excluir "${c.name}" e todos os registros ligados a ele?`)) break;
-      const previous = DB;
-      DB = {
+      const saved = saveDB({
         ...DB,
         clients: DB.clients.filter(x => x.id !== id),
         entries: DB.entries.filter(x => x.clientId !== id),
         creds: DB.creds.filter(x => x.clientId !== id),
         invoices: DB.invoices.filter(x => x.clientId !== id),
         moves: DB.moves.map(m => m.clientId === id ? { ...m, clientId: null } : m)
-      };
-      if (!persist()) {
-        DB = previous;
-        break;
-      }
+      });
+      if (!saved) break;
       if (S.timer && S.timer.clientId === id) { S.timer = null; saveTimer(); }
       backTo('clientes');
       toast('Cliente excluído.');
@@ -333,9 +341,14 @@ document.addEventListener('click', ev => {
     case 'del-item': {
       const it = get.item(id);
       if (!it || !confirm(`Excluir "${it.name}" do estoque?`)) break;
-      DB.items = DB.items.filter(x => x.id !== id);
-      DB.moves = DB.moves.filter(m => m.itemId !== id);
-      persist();
+      const saved = saveDB({
+        ...DB,
+        items: DB.items.filter(x => x.id !== id),
+        moves: DB.moves.map(m => m.itemId === id
+          ? { ...m, itemName: moveName(m), salePrice: movePrice(m) }
+          : m)
+      });
+      if (!saved) break;
       backTo('estoque');
       toast('Item excluído.');
       break;
@@ -425,10 +438,10 @@ document.addEventListener('click', ev => {
     case 'save-invoice': {
       const numberEl = document.getElementById('invoiceNumber');
       const number = numberEl && numberEl.value.trim();
-      const inv = buildInvoice(id, btn.dataset.month, { number });
-      persist();
+      const inv = saveInvoiceChanges(draft => buildInvoice(draft, id, btn.dataset.month, { number }));
+      if (!inv) break;
       render();
-      if (inv) toast(`Comprovante ${inv.number} salvo como pendente.`);
+      toast(`Comprovante ${inv.number} salvo como pendente.`);
       break;
     }
     case 'send-invoice': {
@@ -437,21 +450,31 @@ document.addEventListener('click', ev => {
       const c = get.client(id);
       const mk = btn.dataset.month;
       if (!c) break;
-      if (totalFor(id, mk) <= 0) {
+      const stored = DB.invoices.find(i => i.clientId === id && i.month === mk && i.status === 'pago');
+      if ((stored ? stored.total : totalFor(id, mk)) <= 0) {
         toast('Não há horas ou peças neste mês para enviar.');
         break;
       }
-      const inv = buildInvoice(id, mk, { number, send: true });
-      persist();
+      const inv = stored || saveInvoiceChanges(draft => buildInvoice(draft, id, mk, { number }));
+      if (!inv) break;
       openMail(inv, false);
       push({ name: 'enviada', invoiceId: inv.id });
+      break;
+    }
+    case 'mark-sent': {
+      const inv = get.invoice(id);
+      if (!inv || inv.status !== 'pendente') break;
+      const sent = { ...inv, status: 'enviado', sentAt: new Date().toISOString() };
+      if (!saveDB({ ...DB, invoices: DB.invoices.map(i => i === inv ? sent : i) })) break;
+      backTo('faturas');
+      toast('Comprovante marcado como enviado.');
       break;
     }
     case 'open-mail': {
       const inv = get.invoice(id);
       if (inv) {
         openMail(inv, false);
-        toast('Abrindo seu aplicativo de e-mail.');
+        if (inv.status === 'pendente') push({ name: 'enviada', invoiceId: inv.id });
       }
       break;
     }
@@ -462,9 +485,21 @@ document.addEventListener('click', ev => {
     }
     case 'pay-invoice': {
       const inv = get.invoice(id);
-      if (!inv) break;
-      inv.status = 'pago';
-      persist();
+      if (!inv || inv.status === 'pago') break;
+      const paid = saveInvoiceChanges(draft => {
+        let doc = draft.invoices.find(i => i.id === id);
+        if (doc.status === 'pendente' && currentScreen().name === 'preview') {
+          const number = document.getElementById('invoiceNumber').value.trim();
+          doc = buildInvoice(draft, doc.clientId, doc.month, { number });
+        }
+        const c = get.client(doc.clientId);
+        doc.status = 'pago';
+        if (!doc.client && c) doc.client = invoiceClientDetails(c);
+        if (!doc.tech) doc.tech = { ...DB.settings.tech };
+        if (!doc.pay) doc.pay = { ...DB.settings.pay };
+        return doc;
+      });
+      if (!paid) break;
       render();
       toast('Comprovante marcado como pago. Ele não será mais alterado.');
       break;
@@ -486,8 +521,8 @@ document.addEventListener('click', ev => {
         break;
       }
       if (!confirm(`Gerar ${pend.length} comprovante(s) de ${monthLabel(target)}?`)) break;
-      pend.forEach(c => buildInvoice(c.id, target, {}));
-      persist();
+      const saved = saveInvoiceChanges(draft => pend.map(c => buildInvoice(draft, c.id, target)));
+      if (!saved) break;
       S.month = target;
       go('faturas');
       toast(`${pend.length} comprovante(s) de ${monthLabel(target)} gerado(s). Abra cada um para enviar.`);
@@ -542,23 +577,16 @@ document.addEventListener('click', ev => {
         break;
       }
       if (!confirm('Voltar aos dados de antes da última importação?')) break;
+      let next;
       try {
-        DB = normalize(JSON.parse(raw));
+        next = normalize(JSON.parse(raw));
       } catch (e) {
         toast('A cópia anterior está corrompida.');
         break;
       }
+      if (!saveDB(next)) break;
       try { localStorage.removeItem(PREIMPORT_KEY); } catch (e) {}
-      S.key = null;
-      S.secrets = {};
-      S.vault = false;
-      S.pin = '';
-      S.shown.clear();
-      S.timer = null;
-      saveTimer();
-      S.q = {};
-      S.month = curMonth();
-      persist();
+      resetBackupSession();
       render();
       toast('Dados anteriores restaurados.');
       break;

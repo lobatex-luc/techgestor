@@ -222,7 +222,7 @@ function clientView(id) {
             <span>${fmtDate(e.date)} · ${e.source === 'timer' ? 'cronômetro' : 'lançamento manual'}${e.chamado ? ' · chamado ' + esc(e.chamado) : ''}</span>
           </div>
           <div class="entry-end">
-            <strong>${money(num(e.hours) * entryRate(e))}</strong>
+            <strong>${money(lineAmount(entryRate(e), e.hours))}</strong>
             <span>${hnum(e.hours)} h</span>
           </div>
           <button class="mini-del" data-act="edit-entry" data-id="${e.id}" aria-label="Editar lançamento">${ico('edit')}</button>
@@ -239,7 +239,7 @@ function clientView(id) {
           return `<div class="entry">
             <div class="avatar" style="width:34px;height:34px;border-radius:10px">${ico('box')}</div>
             <div class="entry-main"><strong>${esc(name)}</strong><span>${fmtDate(m.date)} · ${m.qty} un</span></div>
-            <div class="entry-end"><strong>${money(movePrice(m) * num(m.qty))}</strong><span>no comprovante</span></div>
+            <div class="entry-end"><strong>${money(lineAmount(movePrice(m), m.qty))}</strong><span>no comprovante</span></div>
           </div>`;
         }).join('')}
       </div>` : ''}
