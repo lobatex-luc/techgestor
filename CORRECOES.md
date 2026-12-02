@@ -1,5 +1,32 @@
 # Correções aplicadas
 
+## Versão 2.3.0
+
+- **Chamados de verdade**: cada chamado tem número, cliente, equipamento
+  (marca, modelo, série), relato, diagnóstico, prazo, histórico de anotações e
+  situação (aberto, orçamento, aprovado, aguardando peça, pronto, entregue ou
+  cancelado). O número que antes era só texto no atendimento vira um chamado
+  entregue na migração, sem perder o histórico.
+- **Orçamento**: monte serviços e peças, com quantidade, valor e validade,
+  aprove ou recuse e gere o PDF para enviar ao cliente. O total do orçamento
+  não vira cobrança sozinho.
+- **Peças no chamado**: usar uma peça dá baixa no estoque e entra no
+  comprovante do cliente; devolver a peça cria uma entrada de estorno e ela
+  deixa de ser cobrada, mantendo o histórico.
+- **Vencimento**: prazo padrão configurável, vencimento em cada comprovante
+  (editável), aviso de atraso no Início, na lista de Faturas e no PDF.
+- **Relatórios**: produção do mês (faturado + sem comprovante), recebido,
+  peças vendidas, custo das peças, margem, horas e chamados, com exportação
+  em CSV para planilha.
+- **Backup cifrado**: o arquivo exportado pode ser protegido com uma senha
+  (PBKDF2 + AES-GCM). A importação detecta o arquivo cifrado e pede a senha;
+  sem ela não há como restaurar.
+- **Biometria no cofre** (Android 9+): a chave do cofre fica guardada pelo
+  Keystore do aparelho e o desbloqueio passa pelo BiometricPrompt nativo. O
+  PIN continua valendo como reserva; sem biometria o app não muda.
+- **Testes**: além do núcleo financeiro, chamados, orçamento, vencimento,
+  relatório e backup cifrado têm testes automatizados no CI.
+
 ## Versão 2.2.0
 
 - **Pagamentos parciais e saldo**: cada comprovante guarda data, forma, valor

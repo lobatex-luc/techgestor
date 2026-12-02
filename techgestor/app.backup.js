@@ -74,6 +74,53 @@ function runAutoBackup(force) {
   return res || { ok: false, error: 'falha' };
 }
 
+/* Exporta com ou sem senha. O backup cifrado pode sair do aparelho: sem a
+   senha, nem o TechGestor consegue ler o conteúdo. */
+async function exportBackupWithPassword(password) {
+  const base = JSON.stringify({
+    app: 'TechGestor',
+    version: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    data: DB,
+    timer: S.timer
+  });
+  let text;
+  let name;
+  if (password) {
+    text = JSON.stringify(await encryptBackup(base, password));
+    name = 'techgestor-backup-' + todayISO() + '-cifrado.json';
+  } else {
+    text = JSON.stringify(JSON.parse(base), null, 2);
+    name = 'techgestor-backup-' + todayISO() + '.json';
+  }
+  const bridge = window.AndroidShare;
+  if (bridge && typeof bridge.shareFile === 'function') {
+    try {
+      const res = bridge.shareFile(bytesToB64(new TextEncoder().encode(text)), name, 'application/json',
+        'Backup do TechGestor', 'Backup dos dados do TechGestor.');
+      if (res === 'ok') {
+        toast('Escolha onde salvar o backup.');
+        return;
+      }
+    } catch (e) {}
+  }
+  try {
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 6000);
+    toast(password ? 'Backup cifrado gerado. Guarde a senha: sem ela não há como restaurar.' : 'Backup gerado. Guarde o arquivo em local seguro.');
+  } catch (e) {
+    toast('Não foi possível gerar o backup.');
+  }
+}
+
 function backupList() {
   if (S.backups) return S.backups;
   const bridge = backupBridge();
@@ -105,6 +152,25 @@ function backupSizeLabel(bytes) {
   if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
   if (n >= 1024) return Math.round(n / 1024) + ' KB';
   return n + ' B';
+}
+
+function backupPasswordView() {
+  const pending = S.pendingBackup;
+  if (!pending) return shell({ title: 'Backup cifrado', back: true }, emptyBox('Nenhum backup selecionado', 'Escolha o arquivo novamente.'));
+  const content = `
+    <div class="vault-hero" style="padding:8px 8px 0">
+      <div class="vault-lock">${ico('lock')}</div>
+      <h2>Backup protegido</h2>
+      <p>Este arquivo foi cifrado com uma senha. Digite a mesma senha usada ao exportar.</p>
+    </div>
+    <form class="form" data-form="backup-open">
+      ${field('Senha do backup', 'password', '', 'type="password" required autocomplete="off" placeholder="Senha usada ao exportar"')}
+      <div class="form-actions">
+        <button class="btn btn-primary btn-lg" type="submit">${ico('lockOpen')} Abrir backup</button>
+      </div>
+      <p class="hint center">Sem a senha não há como recuperar o conteúdo. O TechGestor não guarda essa senha.</p>
+    </form>`;
+  return shell({ title: 'Backup cifrado', subtitle: pending.fileName || '', back: true, noNav: true }, content);
 }
 
 function restoreAutoBackup(name) {

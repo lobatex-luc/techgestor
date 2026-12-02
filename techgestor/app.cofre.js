@@ -139,6 +139,77 @@ setInterval(() => {
   lockWakeAt = 0;
   if (!S.vault && S.tab === 'senhas' && currentScreen().name === 'senhas') render();
 }, 1000);
+/* ---------------------- biometria ---------------------- */
+function bioBridge() {
+  return window.AndroidBiometrics || null;
+}
+function bioSupported() {
+  try {
+    const b = bioBridge();
+    return !!(b && typeof b.available === 'function' && b.available());
+  } catch (e) {
+    return false;
+  }
+}
+function bioConfigured() {
+  return !!(DB.settings.vaultBio && bioSupported());
+}
+async function enableVaultBio() {
+  if (!S.vault || !S.key) { toast('Desbloqueie o cofre com o PIN antes de ativar a biometria.'); return; }
+  if (!bioSupported()) { toast('Este aparelho não oferece biometria para o app.'); return; }
+  try {
+    const raw = await crypto.subtle.exportKey('raw', S.key);
+    const res = JSON.parse(bioBridge().seal(bytesToB64(raw)) || '{}');
+    if (!res.ok || !res.iv || !res.ct) throw new Error(res.error || 'falha');
+    DB.settings.vaultBio = { v: 1, iv: res.iv, ct: res.ct };
+    if (!saveDB({ ...DB })) { DB.settings.vaultBio = null; return; }
+    render();
+    toast('Biometria ativada. O PIN continua valendo como reserva.');
+  } catch (e) {
+    toast('Não foi possível ativar a biometria neste aparelho.');
+  }
+}
+function disableVaultBio() {
+  try { if (bioBridge()) bioBridge().remove(); } catch (e) {}
+  DB.settings.vaultBio = null;
+  persist();
+  render();
+  toast('Biometria desativada.');
+}
+function unlockWithBio() {
+  if (!bioConfigured()) { toast('Biometria não configurada.'); return; }
+  if (S.pinBusy) return;
+  let res = '';
+  try {
+    res = bioBridge().open(JSON.stringify(DB.settings.vaultBio));
+  } catch (e) {
+    res = 'erro';
+  }
+  if (res !== 'ok' && res !== true) toast('Não foi possível abrir a biometria. Use o PIN.');
+}
+window.techGestorBioResult = async function (payload) {
+  let res;
+  try { res = typeof payload === 'string' ? JSON.parse(payload) : payload; } catch (e) { res = null; }
+  if (!res || !res.ok || !res.key) {
+    S.pinBusy = false;
+    render();
+    toast(res && res.error ? res.error : 'Biometria não confirmada. Use o PIN.');
+    return;
+  }
+  try {
+    const key = await importVaultKeyB64(res.key);
+    S.key = key;
+    await loadSecrets(key);
+    clearVaultFails();
+    S.lastActivity = Date.now();
+    S.vault = true;
+    render();
+    toast('Cofre desbloqueado pela biometria.');
+  } catch (e) {
+    toast('Não foi possível abrir o cofre. Use o PIN.');
+  }
+};
+
 function lockView() {
   const dots = [0, 1, 2, 3].map(i => `<span class="pindot ${i < S.pin.length ? 'on' : ''}"></span>`).join('');
   const wait = lockWaitMs();
@@ -164,6 +235,7 @@ function lockView() {
       <button data-act="pin-key" data-k="0" ${locked || busy ? 'disabled' : ''}>0</button>
       <button class="plain" data-act="pin-del" aria-label="Apagar" ${locked || busy ? 'disabled' : ''}>${ico('back')}</button>
     </div>
+    ${bioConfigured() ? `<button class="btn btn-soft" style="width:100%;margin-top:8px" data-act="bio-unlock">${ico('finger')} Usar biometria</button>` : ''}
     <p class="hint center" style="margin-top:6px">${esc(hint)}</p>`;
   return shell({ title: 'Senhas', subtitle: 'Cofre protegido', actions: themeBtn() + confBtn() }, content);
 }

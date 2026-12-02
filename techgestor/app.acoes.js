@@ -6,7 +6,7 @@ function view(sc) {
     case 'clientes': return clientsView();
     case 'cliente': return clientView(sc.id);
     case 'clienteForm': return clientFormView(sc.id);
-    case 'horasForm': return hoursFormView(sc.clientId, sc.entryId, sc.copyId);
+    case 'horasForm': return hoursFormView(sc.clientId, sc.entryId, sc.copyId, sc.callId);
     case 'estoque': return stockView();
     case 'item': return itemView(sc.id);
     case 'itemForm': return itemFormView(sc.id);
@@ -20,6 +20,13 @@ function view(sc) {
     case 'enviada': return sentView(sc.invoiceId);
     case 'pagamento': return paymentFormView(sc.invoiceId);
     case 'estorno': return refundFormView(sc.invoiceId);
+    case 'chamados': return callsView();
+    case 'chamado': return callView(sc.id);
+    case 'chamadoForm': return callFormView(sc.id);
+    case 'orcamento': return budgetFormView(sc.callId);
+    case 'chamadoPeca': return callPartFormView(sc.callId);
+    case 'relatorios': return reportsView();
+    case 'backupSenha': return backupPasswordView();
     case 'config': return configView();
     default: return dashboardView();
   }
@@ -306,6 +313,11 @@ function readBackupObject(parsed) {
       if (!p || !isFinite(Number(p.amount)) || Number(p.amount) < 0) throw new Error('valor de pagamento inválido');
     });
   });
+  if (raw.calls != null && !Array.isArray(raw.calls)) throw new Error('lista de chamados inválida');
+  (raw.calls || []).forEach(call => {
+    if (!call || !str(call.id)) throw new Error('chamado sem identificador');
+    if (!clientIds.has(str(call.clientId))) throw new Error('chamado ligado a um cliente que não existe');
+  });
   return raw;
 }
 
@@ -338,6 +350,8 @@ function applyBackup(raw, timer) {
 }
 
 function resetBackupSession() {
+  S.pendingBackup = null;
+  S.budgetDraft = null;
   lockVault();
   S.timer = null;
   saveTimer();
@@ -348,11 +362,27 @@ function resetBackupSession() {
 
 async function importData(file) {
   if (!file) return;
-  let raw;
+  let text;
+  try {
+    text = await file.text();
+  } catch (e) {
+    toast('Não foi possível ler o arquivo.');
+    return;
+  }
   let parsed;
   try {
-    const text = await file.text();
     parsed = JSON.parse(text);
+  } catch (e) {
+    toast('Backup inválido: arquivo ilegível.');
+    return;
+  }
+  if (isEncryptedBackup(parsed)) {
+    S.pendingBackup = { env: parsed, fileName: file.name || 'backup cifrado' };
+    push({ name: 'backupSenha' });
+    return;
+  }
+  let raw;
+  try {
     raw = readBackupObject(parsed);
   } catch (e) {
     toast('Backup inválido: ' + (e && e.message ? e.message : 'arquivo ilegível') + '.');
@@ -406,7 +436,7 @@ document.addEventListener('click', ev => {
     case 'del-client': {
       const c = get.client(id);
       if (!c) break;
-      const hasHistory = DB.entries.some(x => x.clientId === id) || DB.invoices.some(x => x.clientId === id)
+      const hasHistory = DB.entries.some(x => x.clientId === id) || DB.calls.some(x => x.clientId === id) || DB.invoices.some(x => x.clientId === id)
         || DB.creds.some(x => x.clientId === id) || DB.moves.some(x => x.clientId === id);
       if (hasHistory) {
         toast('Este cliente tem histórico. Use Arquivar para preservar atendimentos, comprovantes e pagamentos.');
@@ -659,6 +689,176 @@ document.addEventListener('click', ev => {
       break;
     case 'view-invoice':
       push({ name: 'fatura', id });
+      break;
+    case 'call-filter':
+      S.q.callFilter = btn.dataset.v;
+      render();
+      break;
+    case 'new-call':
+      S.q.callClient = id || '';
+      push({ name: 'chamadoForm', id: '' });
+      break;
+    case 'open-call':
+      push({ name: 'chamado', id });
+      break;
+    case 'edit-call':
+      push({ name: 'chamadoForm', id });
+      break;
+    case 'call-hours': {
+      const call = get.call(id);
+      if (call) push({ name: 'horasForm', clientId: call.clientId, callId: call.id });
+      break;
+    }
+    case 'call-part':
+      push({ name: 'chamadoPeca', callId: id });
+      break;
+    case 'open-reports':
+      push({ name: 'relatorios' });
+      break;
+    case 'budget-edit':
+      S.budgetDraft = null;
+      push({ name: 'orcamento', callId: id });
+      break;
+    case 'budget-del': {
+      const d = S.budgetDraft;
+      if (d) {
+        d.lines = d.lines.filter(l => l.id !== id);
+        render();
+      }
+      break;
+    }
+    case 'budget-decide': {
+      const call = get.call(id);
+      const v = btn.dataset.v;
+      if (!call || !call.budget || ['aprovado', 'recusado'].indexOf(v) < 0) break;
+      const now = new Date().toISOString();
+      const next = {
+        ...call,
+        budget: { ...call.budget, status: v, decidedAt: now },
+        status: v === 'aprovado' && ['aberto', 'orcamento'].indexOf(call.status) >= 0 ? 'aprovado' : call.status,
+        updatedAt: now
+      };
+      if (!saveDB({ ...DB, calls: DB.calls.map(c => c.id === id ? next : c) })) break;
+      render();
+      toast(v === 'aprovado' ? 'Orçamento aprovado. O chamado está liberado para execução.' : 'Orçamento marcado como recusado.');
+      break;
+    }
+    case 'budget-pdf': {
+      const call = get.call(id);
+      if (call && call.budget) shareBudgetPdf(call);
+      else toast('Crie o orçamento antes de gerar o PDF.');
+      break;
+    }
+    case 'copy-budget': {
+      const call = get.call(id);
+      if (call && call.budget) copyText(budgetText(call), 'Orçamento');
+      break;
+    }
+    case 'call-status': {
+      const call = get.call(id);
+      const status = btn.dataset.status;
+      if (!call || !CALL_STATUS[status]) break;
+      if (status === 'cancelado' && !confirm('Cancelar este chamado? O histórico de horas e peças continua guardado.')) break;
+      if (status === 'entregue' && !confirm('Registrar a entrega do equipamento ao cliente?')) break;
+      const now = new Date().toISOString();
+      const next = { ...call, status, updatedAt: now };
+      if (status === 'entregue') { next.deliveredAt = now; next.closedAt = now; }
+      if (status === 'pronto' || status === 'cancelado') next.closedAt = now;
+      if (status === 'aprovado' && call.budget && call.budget.status === 'pendente') {
+        next.budget = { ...call.budget, status: 'aprovado', decidedAt: now };
+      }
+      if (!saveDB({ ...DB, calls: DB.calls.map(c => c.id === id ? next : c) })) break;
+      render();
+      toast('Chamado atualizado: ' + (CALL_STATUS[status] || status) + '.');
+      break;
+    }
+    case 'return-part': {
+      const m = DB.moves.find(x => x.id === id);
+      if (!m || m.type !== 'out') break;
+      if (DB.moves.some(x => x.reverses === m.id)) {
+        toast('Esta peça já foi devolvida ao estoque.');
+        break;
+      }
+      const inv = invoiceOfMove(m);
+      if (inv) {
+        toast('Esta peça está no comprovante ' + (inv.number || '') + '. Cancele ou estorne o comprovante antes de devolver.');
+        break;
+      }
+      const it = get.item(m.itemId);
+      if (!it) {
+        toast('Item não encontrado para devolver.');
+        break;
+      }
+      if (!confirm(`Devolver ${m.qty} un de ${moveName(m)} ao estoque?`)) break;
+      const back = {
+        id: uid('mv'),
+        itemId: m.itemId,
+        type: 'in',
+        qty: m.qty,
+        clientId: m.clientId || null,
+        date: todayISO(),
+        note: 'Devolução de peça' + (m.note ? ' · ' + m.note : ''),
+        itemName: moveName(m),
+        salePrice: m.salePrice,
+        costPrice: m.costPrice,
+        invoiceId: null,
+        callId: m.callId || null,
+        reverses: m.id
+      };
+      if (!saveDB({
+        ...DB,
+        items: DB.items.map(x => x.id === it.id ? { ...x, qty: it.qty + m.qty } : x),
+        moves: [...DB.moves, back]
+      })) break;
+      render();
+      toast(`${m.qty} un devolvida(s) ao estoque. A saída original ficou no histórico.`);
+      break;
+    }
+    case 'del-call': {
+      const call = get.call(id);
+      if (!call) break;
+      if (DB.entries.some(e => e.callId === id) || DB.moves.some(m => m.callId === id)) {
+        toast('Este chamado tem serviços ou peças. Cancele-o em vez de excluir.');
+        break;
+      }
+      if (!confirm('Excluir este chamado sem serviços, peças ou orçamento?')) break;
+      if (!saveDB({ ...DB, calls: DB.calls.filter(c => c.id !== id) })) break;
+      backTo('chamados');
+      toast('Chamado excluído.');
+      break;
+    }
+    case 'export-csv': {
+      try {
+        shareCsv('techgestor-relatorio-' + S.month + '.csv', reportCsv(S.month), 'Relatório ' + monthLabel(S.month));
+      } catch (e) {
+        toast('Não foi possível gerar o CSV.');
+      }
+      break;
+    }
+    case 'copy-report': {
+      const r = reportFor(S.month);
+      copyText([
+        'Relatório · ' + monthLabel(S.month),
+        'Produzido: ' + money(r.produced),
+        'Faturado: ' + money(r.billed),
+        'Recebido: ' + money(r.received),
+        'Sem comprovante: ' + money(r.unbilled),
+        'Peças vendidas: ' + money(r.partsRevenue),
+        'Custo das peças: ' + money(r.partsCost),
+        'Margem: ' + money(r.margin),
+        'Horas cobradas: ' + fmtMinutes(r.minutes),
+        'Chamados em andamento: ' + r.callsOpen
+      ].join('\n'), 'Relatório');
+      break;
+    }
+    case 'bio-enable':
+      enableVaultBio();
+      break;
+    case 'bio-disable':
+      disableVaultBio();
+      break;
+    case 'bio-unlock':
+      unlockWithBio();
       break;
     case 'save-invoice': {
       const numberEl = document.getElementById('invoiceNumber');
@@ -1106,6 +1306,7 @@ document.addEventListener('submit', async ev => {
     const billed = billedRaw === 0 ? 0 : Math.max(1, Math.round(billedRaw));
     const entry = {
       ...(current || { id: uid('entry'), clientId: id, rate: rateOf(id), source: 'manual', invoiceId: null }),
+      callId: text(form.dataset.call) || (current ? current.callId : null),
       returnOf: original ? original.returnOf || original.id : (current && current.returnOf) || '',
       returnDate: original ? original.returnDate || original.date : (current && current.returnDate) || '',
       date: text(data.date) || todayISO(),
@@ -1264,10 +1465,11 @@ document.addEventListener('submit', async ev => {
 
   if (kind === 'faturamento') {
     const minMinutes = Math.max(0, Math.round(num(data.minMinutes)));
-    if (!saveDB({ ...DB, settings: { ...DB.settings, minMinutes } })) return;
+    const dueDays = Math.min(180, Math.max(0, Math.round(num(data.dueDays))));
+    if (!saveDB({ ...DB, settings: { ...DB.settings, minMinutes, dueDays } })) return;
     render();
     toast(minMinutes > 0
-      ? `Tempo mínimo de cobrança: ${fmtMinutes(minMinutes)}.`
+      ? 'Faturamento salvo: mínimo de ' + (minMinutes ? fmtMinutes(minMinutes) : 'nenhum') + ' · vencimento em ' + dueDays + ' dia(s).'
       : 'Tempo mínimo de cobrança desligado.');
     return;
   }
@@ -1334,6 +1536,206 @@ document.addEventListener('submit', async ev => {
     if (!saved) return;
     backTo('faturas');
     toast(`Estorno de ${money(received)} registrado. O comprovante voltou a ficar em aberto.`);
+    return;
+  }
+
+  if (kind === 'chamado') {
+    const clientId = text(data.clientId);
+    const c = get.client(clientId);
+    if (!c) return toast('Escolha o cliente do chamado.');
+    const current = id ? get.call(id) : null;
+    if (!current && c.archived) return toast('Cliente arquivado. Reative-o para abrir um chamado.');
+    const status = CALL_STATUS[text(data.status)] ? text(data.status) : 'aberto';
+    const openedAt = /^\d{4}-\d{2}-\d{2}$/.test(text(data.openedAt)) ? text(data.openedAt) : todayISO();
+    const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(text(data.dueDate)) ? text(data.dueDate) : '';
+    const payload = {
+      clientId,
+      equipment: text(data.equipment),
+      brand: text(data.brand),
+      model: text(data.model),
+      serial: text(data.serial),
+      defect: text(data.defect),
+      diagnosis: text(data.diagnosis),
+      status,
+      openedAt,
+      dueDate
+    };
+    const now = new Date().toISOString();
+    const draft = {
+      ...DB,
+      calls: DB.calls.map(x => ({ ...x })),
+      settings: { ...DB.settings }
+    };
+    let call;
+    if (current) {
+      call = { ...current, ...payload, updatedAt: now };
+      if (status === 'entregue' && !current.deliveredAt) { call.deliveredAt = now; call.closedAt = now; }
+      if (CALL_OPEN.indexOf(status) >= 0) { call.deliveredAt = ''; call.closedAt = ''; }
+      draft.calls = draft.calls.map(x => x.id === current.id ? call : x);
+    } else {
+      call = {
+        id: uid('call'),
+        number: nextCallNumber(draft),
+        ...payload,
+        closedAt: '',
+        deliveredAt: '',
+        notes: [],
+        budget: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      draft.calls.push(call);
+    }
+    if (!saveDB(draft)) return;
+    S.stack.pop();
+    render();
+    toast(current ? 'Chamado atualizado.' : `Chamado ${call.number} aberto.`);
+    return;
+  }
+
+  if (kind === 'budget-line') {
+    const call = get.call(id);
+    if (!call) return toast('Chamado não encontrado.');
+    const d = budgetDraft(call);
+    const item = data.itemId ? get.item(text(data.itemId)) : null;
+    const desc = text(data.desc) || (item ? item.name : '');
+    if (!desc) return toast('Descreva o item do orçamento.');
+    const qty = Math.max(1, Math.round(num(data.qty)));
+    const price = text(data.price) === '' ? (item ? num(item.salePrice) : 0) : num(data.price);
+    d.lines.push({
+      id: uid('bl'),
+      kind: item ? 'part' : (data.kind === 'part' ? 'part' : 'service'),
+      itemId: item ? item.id : null,
+      desc,
+      qty,
+      price
+    });
+    render();
+    toast('Item adicionado ao orçamento.');
+    return;
+  }
+
+  if (kind === 'budget-save') {
+    const call = get.call(id);
+    if (!call) return toast('Chamado não encontrado.');
+    const d = budgetDraft(call);
+    if (!d.lines.length) return toast('Adicione pelo menos um item ao orçamento.');
+    const now = new Date().toISOString();
+    const budget = {
+      lines: d.lines.map(l => ({ ...l })),
+      status: 'pendente',
+      validUntil: text(data.validUntil),
+      note: text(data.note),
+      createdAt: (call.budget && call.budget.createdAt) || now,
+      decidedAt: ''
+    };
+    const next = {
+      ...call,
+      budget,
+      status: call.status === 'aberto' ? 'orcamento' : call.status,
+      updatedAt: now
+    };
+    if (!saveDB({ ...DB, calls: DB.calls.map(x => x.id === call.id ? next : x) })) return;
+    S.budgetDraft = null;
+    S.stack.pop();
+    render();
+    toast('Orçamento salvo. Gere o PDF para enviar ao cliente.');
+    return;
+  }
+
+  if (kind === 'call-part') {
+    const call = get.call(id);
+    const it = get.item(text(data.itemId));
+    const qty = Math.round(num(data.qty));
+    if (!call || !it || qty <= 0) return toast('Escolha a peça e a quantidade.');
+    if (call.status === 'cancelado') return toast('Chamado cancelado não recebe peças.');
+    if (qty > it.qty) return toast(`Só há ${it.qty} un em estoque.`);
+    const move = {
+      id: uid('mv'),
+      itemId: it.id,
+      type: 'out',
+      qty,
+      clientId: call.clientId,
+      callId: call.id,
+      date: text(data.date) || todayISO(),
+      note: text(data.note),
+      itemName: it.name,
+      salePrice: num(it.salePrice),
+      costPrice: num(it.costPrice),
+      invoiceId: null,
+      reverses: null
+    };
+    if (!saveDB({
+      ...DB,
+      items: DB.items.map(x => x.id === it.id ? { ...x, qty: it.qty - qty } : x),
+      moves: [...DB.moves, move]
+    })) return;
+    S.stack.pop();
+    render();
+    toast(`${qty} un de ${it.name} lançada(s) no chamado.`);
+    return;
+  }
+
+  if (kind === 'call-note') {
+    const call = get.call(id);
+    const note = text(data.text);
+    if (!call || !note) return toast('Escreva a anotação.');
+    const next = {
+      ...call,
+      notes: [...call.notes, { at: new Date().toISOString(), text: note }],
+      updatedAt: new Date().toISOString()
+    };
+    if (!saveDB({ ...DB, calls: DB.calls.map(c => c.id === id ? next : c) })) return;
+    render();
+    toast('Anotação adicionada ao chamado.');
+    return;
+  }
+
+  if (kind === 'due') {
+    const inv = get.invoice(id);
+    if (!inv) return toast('Comprovante não encontrado.');
+    const due = text(data.dueDate);
+    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) return toast('Data de vencimento inválida.');
+    if (!saveDB({ ...DB, invoices: DB.invoices.map(i => i.id === id ? { ...i, dueDate: due } : i) })) return;
+    render();
+    toast(due ? 'Vencimento salvo para ' + fmtDate(due) + '.' : 'Vencimento removido.');
+    return;
+  }
+
+  if (kind === 'export-enc') {
+    const password = String(data.password == null ? '' : data.password);
+    const repeat = String(data.password2 == null ? '' : data.password2);
+    if (password !== repeat) return toast('As senhas não conferem.');
+    if (password && password.length < 6) return toast('Use uma senha com pelo menos 6 caracteres.');
+    try {
+      await exportBackupWithPassword(password);
+    } catch (e) {
+      toast('Não foi possível gerar o backup ' + (password ? 'cifrado' : '') + '.');
+    }
+    return;
+  }
+
+  if (kind === 'backup-open') {
+    const pending = S.pendingBackup;
+    if (!pending) return toast('Escolha o arquivo de backup novamente.');
+    const password = String(data.password == null ? '' : data.password);
+    let text;
+    try {
+      text = await decryptBackup(pending.env, password);
+    } catch (e) {
+      return toast('Senha incorreta ou arquivo alterado. Tente novamente.');
+    }
+    let parsed;
+    let raw;
+    try {
+      parsed = JSON.parse(text);
+      raw = readBackupObject(parsed);
+    } catch (e) {
+      return toast('Backup inválido: ' + (e && e.message ? e.message : 'conteúdo ilegível') + '.');
+    }
+    if (!confirm('Substituir os dados deste aparelho pelo backup? O que está aqui será apagado (dá para desfazer em Ajustes → Backup).')) return;
+    S.pendingBackup = null;
+    applyBackup(raw, parsed.timer);
     return;
   }
 

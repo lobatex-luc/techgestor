@@ -73,6 +73,9 @@ function dashboardView() {
   const fin = monthFinance(mk);
   const low = DB.items.filter(i => !i.archived && i.qty <= i.minQty);
   const first = DB.clients.length === 0;
+  const overdue = overdueInvoices();
+  const running = openCalls();
+  const ready = running.filter(c => c.status === 'pronto').length;
 
   const setupAlert = !payConfigured() ? `<button class="alert info" data-act="config" style="border:0;text-align:left;width:100%;cursor:pointer">
       ${ico('wallet')}
@@ -82,6 +85,16 @@ function dashboardView() {
   const reminder = reminderDue() ? `<button class="alert ok" data-act="tab" data-tab="faturas" style="border:0;text-align:left;width:100%;cursor:pointer">
       ${ico('mail')}
       <div><strong>Hora de faturar ${monthLabel(prevMonth(curMonth()))}</strong><span>${pendingClients(prevMonth(curMonth())).length} cliente(s) com serviços no mês passado. Revise e envie.</span></div>
+    </button>` : '';
+
+  const overdueAlert = overdue.length ? `<button class="alert danger" data-act="tab" data-tab="faturas" style="border:0;text-align:left;width:100%;cursor:pointer">
+      ${ico('alert')}
+      <div><strong>${overdue.length} comprovante${overdue.length === 1 ? '' : 's'} vencido${overdue.length === 1 ? '' : 's'} · ${money(overdueTotal())}</strong><span>Receba ou ajuste o vencimento em Comprovantes.</span></div>
+    </button>` : '';
+
+  const callsAlert = running.length ? `<button class="alert info" data-act="tab" data-tab="chamados" style="border:0;text-align:left;width:100%;cursor:pointer">
+      ${ico('parts')}
+      <div><strong>${running.length} chamado${running.length === 1 ? '' : 's'} em andamento</strong><span>${ready ? ready + ' pronto(s) para retirada · ' : ''}toque para ver a bancada.</span></div>
     </button>` : '';
 
   const firstCard = first ? `<div class="card">
@@ -104,6 +117,8 @@ function dashboardView() {
       </div>
     </section>
     ${reminder}
+    ${overdueAlert}
+    ${callsAlert}
     ${setupAlert}
     <div class="statgrid">
       <div class="card stat">
@@ -128,8 +143,10 @@ function dashboardView() {
     </div>
     ${first ? '' : `<div class="section-title"><h2>Atalhos</h2></div>
     <div class="quick">
-      <button class="btn btn-primary" data-act="tab" data-tab="clientes">${ico('plus')} Lançar horas</button>
+      <button class="btn btn-primary" data-act="tab" data-tab="chamados">${ico('parts')} Chamados</button>
+      <button class="btn btn-soft" data-act="tab" data-tab="clientes">${ico('plus')} Lançar horas</button>
       <button class="btn btn-soft" data-act="tab" data-tab="faturas">${ico('receipt')} Comprovantes</button>
+      <button class="btn btn-ghost" data-act="open-reports">${ico('wallet')} Relatórios</button>
     </div>`}`;
 
   return shell({ title: 'TechGestor', subtitle: DB.settings.tech.name || 'Serviços, horas e faturamento', actions: themeBtn() + confBtn() }, content);
@@ -168,8 +185,9 @@ function clientView(id) {
   const entries = DB.entries
     .filter(e => e.clientId === id && e.date.startsWith(mk))
     .sort((a, b) => b.date.localeCompare(a.date));
+  const reversedOut = reversedIds(DB.moves);
   const moves = DB.moves
-    .filter(m => m.type === 'out' && m.clientId === id && m.date.startsWith(mk))
+    .filter(m => m.type === 'out' && m.clientId === id && m.date.startsWith(mk) && !reversedOut.has(m.id))
     .sort((a, b) => b.date.localeCompare(a.date));
   const hours = sum(entries, e => num(e.hours));
   const hoursValue = hoursValueOf(id, mk);
@@ -205,6 +223,18 @@ function clientView(id) {
     </div>
 
     ${monthBar()}
+
+    <div class="section-title">
+      <h2>Chamados</h2>
+      ${c.archived ? '' : `<button class="linkbtn" data-act="new-call" data-id="${c.id}">+ abrir chamado</button>`}
+    </div>
+    <div class="list">
+      ${DB.calls.filter(x => x.clientId === id).length
+        ? DB.calls.filter(x => x.clientId === id)
+          .sort((a, b) => (callIsOpen(a) === callIsOpen(b) ? String(b.openedAt).localeCompare(String(a.openedAt)) : callIsOpen(a) ? -1 : 1))
+          .slice(0, 6).map(callRow).join('')
+        : emptyBox('Nenhum chamado', c.archived ? 'Cliente arquivado.' : 'Abra um chamado para registrar equipamento, orçamento e peças.')}
+    </div>
 
     <div class="card kpis">
       <div><span>Horas</span><strong>${fmtMinutes(num(hours) * 60)}</strong></div>
@@ -306,12 +336,13 @@ function clientFormView(id) {
   return shell({ title: c ? 'Editar cliente' : 'Novo cliente', back: true }, content);
 }
 
-function hoursFormView(clientId, entryId, copyId) {
+function hoursFormView(clientId, entryId, copyId, callId) {
   const c = get.client(clientId);
   if (!c) return shell({ title: 'Lançar horas', back: true }, emptyBox('Cliente não encontrado', ''));
   const e = entryId ? DB.entries.find(x => x.id === entryId && x.clientId === clientId) : null;
   const original = copyId ? DB.entries.find(x => x.id === copyId && x.clientId === clientId) : null;
   const template = e || original;
+  const call = callId ? get.call(callId) : (e && e.callId ? get.call(e.callId) : null);
   if (e && entryLocked(e)) {
     return shell({ title: 'Editar lançamento', back: true }, emptyBox('Atendimento já quitado', 'Estorne o pagamento do comprovante para poder alterar este atendimento.'));
   }
@@ -329,7 +360,8 @@ function hoursFormView(clientId, entryId, copyId) {
         <div><span>Mínimo</span><strong>${min ? fmtMinutes(min) : '—'}</strong></div>
       </div>
     </div>
-    <form class="form" data-form="horas" data-manual-bill="${manualBill ? '1' : ''}" data-min="${min}" data-id="${c.id}" data-entry="${e ? e.id : ''}">
+    ${call ? `<div class="alert info">${ico('parts')}<div><strong>Chamado ${esc(call.number)}</strong><span>${esc(callTitle(call))}</span></div></div>` : ''}
+    <form class="form" data-form="horas" data-manual-bill="${manualBill ? '1' : ''}" data-min="${min}" data-id="${c.id}" data-entry="${e ? e.id : ''}" data-call="${call ? call.id : ''}">
       <label class="field"><span>Data do serviço</span><input class="input" type="date" name="date" value="${e ? esc(e.date) : todayISO()}" required></label>
       <div class="formgrid">
         ${field('Chegada', 'arrival', e && e.arrival, 'type="time"')}
@@ -347,8 +379,8 @@ function hoursFormView(clientId, entryId, copyId) {
         <option value="cortesia" ${e && e.freeReason === 'cortesia' ? 'selected' : ''}>Cortesia</option>
         <option value="gratuito" ${e && e.freeReason === 'gratuito' ? 'selected' : ''}>Atendimento gratuito</option>
       </select></label>
-      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(template ? template.description : '')}</textarea></label>
-      ${field('Nº do chamado (opcional)', 'chamado', template ? template.chamado : '', 'placeholder="Ex.: 2014785"')}
+      <label class="field"><span>Descrição do serviço</span><textarea class="input" name="description" placeholder="Ex.: troca de SSD e migração de dados" required>${esc(template ? template.description : (call ? call.defect : ''))}</textarea></label>
+      ${field('Nº do chamado (opcional)', 'chamado', template ? template.chamado : (call ? call.number : ''), 'placeholder="Ex.: 2014785"')}
       ${field('Justificativa (quando os horários não batem)', 'billNote', e ? e.billNote || '' : '', 'placeholder="Ex.: pausa para almoço, ajuste combinado com o cliente"')}
       <p class="hint" style="margin-top:-4px">${original ? 'Retorno vinculado à visita de ' + fmtDate(original.returnDate || original.date) + '.' : 'O número do chamado aparece no comprovante.'}</p>
       ${e && e.workedMinutes == null ? '<p class="hint">Este registro antigo guardava apenas as horas cobradas. Confira o tempo trabalhado antes de salvar.</p>' : ''}
@@ -357,7 +389,7 @@ function hoursFormView(clientId, entryId, copyId) {
       </div>
       <p class="hint center">O valor usa os minutos cobrados e o valor/hora do cliente no momento do lançamento.</p>
     </form>`;
-  return shell({ title: e ? 'Editar lançamento' : original ? 'Registrar retorno' : 'Lançar horas', subtitle: c.name, back: true }, content);
+  return shell({ title: e ? 'Editar lançamento' : original ? 'Registrar retorno' : 'Lançar horas', subtitle: call ? c.name + ' · chamado ' + call.number : c.name, back: true }, content);
 }
 
 /* Base ilegível: nada é sobrescrito até o usuário decidir. */

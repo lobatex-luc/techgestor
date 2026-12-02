@@ -45,7 +45,8 @@ async function deriveVaultKey(pin, salt, iterations) {
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     base,
     { name: 'AES-GCM', length: 256 },
-    false,
+    /* Extraível só para a biometria guardar a chave no Keystore do aparelho. */
+    true,
     ['encrypt', 'decrypt']
   );
 }
@@ -86,4 +87,49 @@ async function openVault(pin, meta) {
   } catch (e) {
     return null;
   }
+}
+
+/* ---------------------- backup cifrado ---------------------- */
+/* O arquivo exportado pode ser cifrado com uma senha independente do PIN.
+   Sem a senha, o conteúdo não é legível nem pelo TechGestor. */
+const BACKUP_ITER = 150000;
+
+function isEncryptedBackup(obj) {
+  return !!obj && typeof obj === 'object' && Number(obj.enc) >= 1
+    && !!obj.salt && !!obj.iv && !!obj.ct;
+}
+
+async function encryptBackup(json, password) {
+  if (!cryptoAvailable()) throw new Error('sem-criptografia');
+  const salt = randomBytes(16);
+  const key = await deriveVaultKey(password, salt, BACKUP_ITER);
+  const iv = randomBytes(12);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(String(json)));
+  return {
+    app: 'TechGestor',
+    enc: 1,
+    kdf: 'PBKDF2-SHA256',
+    iter: BACKUP_ITER,
+    salt: bytesToB64(salt),
+    iv: bytesToB64(iv),
+    ct: bytesToB64(ct),
+    exportedAt: new Date().toISOString()
+  };
+}
+
+/* Devolve o texto original ou lança erro (senha errada/arquivo alterado). */
+async function decryptBackup(env, password) {
+  if (!cryptoAvailable() || !isEncryptedBackup(env)) throw new Error('formato');
+  const key = await deriveVaultKey(password, b64ToBytes(env.salt), Number(env.iter) || BACKUP_ITER);
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: b64ToBytes(env.iv) },
+    key,
+    b64ToBytes(env.ct)
+  );
+  return new TextDecoder().decode(plain);
+}
+
+/* Reimporta a chave bruta do cofre devolvida pela biometria. */
+async function importVaultKeyB64(b64) {
+  return crypto.subtle.importKey('raw', b64ToBytes(b64), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
 }

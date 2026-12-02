@@ -1,0 +1,148 @@
+/* ---------------------- relatórios ---------------------- */
+function csvCell(v) {
+  const s = String(v == null ? '' : v);
+  return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function reportCsv(mk) {
+  const r = reportFor(mk);
+  const rows = [];
+  rows.push(['Relatório TechGestor', monthLabel(mk)]);
+  rows.push(['Gerado em', fmtDateTime(new Date().toISOString())]);
+  rows.push([]);
+  rows.push(['Resumo', 'Valor']);
+  rows.push(['Produzido (faturado + sem comprovante)', r.produced]);
+  rows.push(['Faturado', r.billed]);
+  rows.push(['Recebido no mês', r.received]);
+  rows.push(['Sem comprovante', r.unbilled]);
+  rows.push(['Serviços faturados', r.services]);
+  rows.push(['Peças vendidas (valor)', r.partsRevenue]);
+  rows.push(['Custo das peças', r.partsCost]);
+  rows.push(['Margem sobre produção', r.margin]);
+  rows.push(['Minutos cobrados', r.minutes]);
+  rows.push(['Comprovantes', r.invoiceCount]);
+  rows.push(['Chamados abertos em ' + monthShort(mk), r.callsOpened]);
+  rows.push(['Chamados entregues em ' + monthShort(mk), r.callsDelivered]);
+  rows.push([]);
+  rows.push(['Serviços', 'Data', 'Cliente', 'Descrição', 'Chamado', 'Minutos', 'Valor', 'Comprovante']);
+  DB.entries
+    .filter(e => e.date.slice(0, 7) === mk)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .forEach(e => {
+      const c = get.client(e.clientId);
+      const call = e.callId ? get.call(e.callId) : null;
+      const inv = e.invoiceId ? get.invoice(e.invoiceId) : null;
+      rows.push(['Serviço', fmtDate(e.date), c ? c.name : '', e.description || '', call ? call.number : e.chamado,
+        billedMinutes(e), entryValue(e), inv ? inv.number : 'sem comprovante']);
+    });
+  rows.push([]);
+  rows.push(['Peças', 'Data', 'Cliente', 'Item', 'Quantidade', 'Valor', 'Custo', 'Comprovante']);
+  DB.moves
+    .filter(m => m.type === 'out' && m.date.slice(0, 7) === mk && !DB.moves.some(x => x.reverses === m.id))
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .forEach(m => {
+      const c = m.clientId ? get.client(m.clientId) : null;
+      const call = m.callId ? get.call(m.callId) : null;
+      const inv = m.invoiceId ? get.invoice(m.invoiceId) : null;
+      rows.push(['Peça', fmtDate(m.date), c ? c.name : '', moveName(m), m.qty,
+        lineAmount(movePrice(m), m.qty),
+        lineAmount(m.costPrice != null ? m.costPrice : (get.item(m.itemId) || {}).costPrice, m.qty),
+        inv ? inv.number : (call ? 'chamado ' + call.number : 'sem comprovante')]);
+    });
+  rows.push([]);
+  rows.push(['Comprovantes', 'Número', 'Cliente', 'Total', 'Recebido', 'Saldo', 'Vencimento', 'Situação']);
+  DB.invoices
+    .filter(i => i.month === mk && invoicePayStatus(i) !== 'cancelado')
+    .sort((a, b) => String(a.number).localeCompare(String(b.number)))
+    .forEach(i => {
+      const c = invoiceClient(i);
+      rows.push(['Comprovante', i.number, c ? c.name : '', i.total, invoiceReceived(i), invoiceBalance(i),
+        fmtDate(invoiceDueDate(i)), PAY_LABEL[invoicePayStatus(i)] || '']);
+    });
+  return '\ufeff' + rows.map(row => row.map(csvCell).join(';')).join('\r\n');
+}
+
+function shareCsv(name, text, subject) {
+  const bridge = window.AndroidShare;
+  if (bridge && typeof bridge.shareFile === 'function') {
+    try {
+      const res = bridge.shareFile(bytesToB64(new TextEncoder().encode(text)), name, 'text/csv',
+        subject || 'Relatório TechGestor', 'Relatório gerado pelo TechGestor.');
+      if (res === 'ok') {
+        toast('Escolha onde salvar ou enviar o CSV.');
+        return;
+      }
+    } catch (e) {}
+  }
+  try {
+    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 6000);
+    toast('CSV gerado. Abra na planilha ou compartilhe.');
+  } catch (e) {
+    copyText(text, 'Relatório');
+    toast('Não foi possível baixar o CSV; o conteúdo foi copiado.');
+  }
+}
+
+function reportsView() {
+  const mk = S.month;
+  const r = reportFor(mk);
+  const overdue = overdueInvoices();
+  const clients = DB.clients.map(c => {
+    const invs = DB.invoices.filter(i => i.clientId === c.id && i.month === mk && invoicePayStatus(i) !== 'cancelado');
+    const billed = round2(sum(invs, i => num(i.total)));
+    const received = round2(sum(invs, i => invoiceReceived(i)));
+    const unbilled = unbilledTotal(c.id, mk);
+    const parts = partsOf(c.id, mk);
+    return { c, billed, received, unbilled, parts, hours: hoursOf(c.id, mk) };
+  }).filter(x => x.billed > 0.005 || x.unbilled > 0.005 || x.parts > 0.005).sort((a, b) => (b.billed + b.unbilled) - (a.billed + a.unbilled));
+  const content = `
+    ${monthBar()}
+    <section class="hero">
+      <span class="hero-kicker">${ico('wallet')} Produzido no mês</span>
+      <strong class="hero-value">${money(r.produced)}</strong>
+      <div class="hero-foot"><span>faturado ${money(r.billed)}</span><span>recebido ${money(r.received)}</span></div>
+    </section>
+    ${overdue.length ? `<button class="alert danger" data-act="tab" data-tab="faturas" style="border:0;text-align:left;width:100%;cursor:pointer">
+      ${ico('alert')}<div><strong>${overdue.length} comprovante(s) vencido(s)</strong><span>${money(overdueTotal())} em atraso em todos os meses. Toque para receber.</span></div>
+    </button>` : ''}
+    <div class="statgrid">
+      <div class="card stat"><span class="stat-kicker">${ico('receipt')} Faturado</span><strong style="font-size:17px">${money(r.billed)}</strong><small>${r.invoiceCount} comprovante(s)</small></div>
+      <div class="card stat"><span class="stat-kicker">${ico('clock')} Horas</span><strong>${fmtMinutes(r.minutes)}</strong><small>cobradas no mês</small></div>
+    </div>
+    <div class="card">
+      <div class="section-title"><h2>Resultado</h2></div>
+      <div class="kv"><span>Serviços faturados</span><strong>${money(r.services)}</strong></div>
+      <div class="kv"><span>Peças vendidas</span><strong>${money(r.partsRevenue)}</strong></div>
+      <div class="kv"><span>Custo das peças</span><strong>− ${money(r.partsCost)}</strong></div>
+      <div class="kv"><span>Margem sobre o produzido</span><strong>${money(r.margin)}</strong></div>
+      <p class="hint">Produzido inclui ${money(r.unbilled)} ainda sem comprovante. A margem desconta só o custo das peças; horas não têm custo cadastrado.</p>
+    </div>
+    <div class="card">
+      <div class="section-title"><h2>Chamados</h2><span class="badge">${r.callsOpen} em andamento</span></div>
+      <div class="kv"><span>Abertos em ${monthShort(mk)}</span><strong>${r.callsOpened}</strong></div>
+      <div class="kv"><span>Entregues em ${monthShort(mk)}</span><strong>${r.callsDelivered}</strong></div>
+      <button class="btn btn-ghost btn-sm" style="margin-top:8px" data-act="tab" data-tab="chamados">Ver chamados</button>
+    </div>
+    <div class="section-title"><h2>Clientes do mês</h2><span class="badge">${clients.length}</span></div>
+    <div class="list">
+      ${clients.length ? clients.map(x => `<div class="li">
+        <div class="avatar">${initials(x.c.name)}</div>
+        <div class="li-main"><strong>${esc(x.c.name)}</strong><span>${fmtMinutes(num(x.hours) * 60)} · peças ${money(x.parts)}${x.unbilled > 0.005 ? ' · sem comprovante ' + money(x.unbilled) : ''}</span></div>
+        <div class="li-end"><strong>${money(x.billed + x.unbilled)}</strong><span class="li-sub">recebido ${money(x.received)}</span></div>
+      </div>`).join('') : emptyBox('Sem movimento no mês', 'Lance horas, peças ou comprovantes para ver o relatório.')}
+    </div>
+    <div class="stack">
+      <button class="btn btn-primary" data-act="export-csv">${ico('arrowUp')} Exportar CSV de ${monthShort(mk)}</button>
+      <button class="btn btn-ghost" data-act="copy-report">${ico('copyText')} Copiar resumo em texto</button>
+    </div>
+    <p class="hint center">O CSV abre no Excel, Google Planilhas ou LibreOffice e inclui serviços, peças e comprovantes do mês.</p>`;
+  return shell({ title: 'Relatórios', subtitle: 'Produção, recebimentos e margem', back: true, actions: themeBtn() + confBtn() }, content);
+}

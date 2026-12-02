@@ -45,6 +45,7 @@ function invoiceDoc(c, mk, data, number, status, saved) {
     <div class="receipt-parties">
       <div class="rp"><em>Cliente</em><strong>${esc(c.name)}</strong><span>${esc(c.doc || '')}</span><span>${esc(c.address || '')}</span></div>
       <div class="rp"><em>Referência</em><strong>Nº ${esc(number)} · ${monthLabel(mk)}</strong><span>${sentAt ? 'Enviado em ' + fmtDateTime(sentAt) : 'Documento ainda não enviado'}</span></div>
+          <span>${saved && invoiceDueDate(saved) ? 'Vencimento em ' + fmtDate(invoiceDueDate(saved)) : ''}</span>
     </div>
     <div class="receipt-sub">Serviços prestados</div>
     ${services}
@@ -90,6 +91,24 @@ function invoicesView() {
     .slice()
     .sort((a, b) => (b.month || '').localeCompare(a.month || '') || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
+  const overdue = overdueInvoices();
+  const overdueCard = overdue.length ? `<div class="card">
+      <div class="section-title"><h2>Comprovantes vencidos</h2><span class="badge danger">${money(overdueTotal())}</span></div>
+      <p class="hint" style="margin-top:4px">Saldo em atraso de todos os meses. Toque para abrir e receber.</p>
+      <div class="list" style="margin-top:6px">
+        ${overdue.slice(0, 6).map(inv => {
+          const cli = invoiceClient(inv);
+          const days = Math.max(1, daysBetween(invoiceDueDate(inv), todayISO()));
+          return `<button class="li" data-act="view-invoice" data-id="${inv.id}">
+            <div class="avatar warn">${ico('alert')}</div>
+            <div class="li-main"><strong>${esc(cli ? cli.name : 'Cliente removido')}</strong><span>nº ${esc(inv.number)} · venceu ${fmtDate(invoiceDueDate(inv))} · ${days} dia(s)</span></div>
+            <div class="li-end"><strong>${money(invoiceBalance(inv))}</strong><span class="badge danger">Vencido</span></div>
+          </button>`;
+        }).join('')}
+      </div>
+      ${overdue.length > 6 ? `<p class="hint">e mais ${overdue.length - 6} comprovante(s).</p>` : ''}
+    </div>` : '';
+
   const reminder = reminderDue() ? `<div class="alert ok">
       ${ico('mail')}
       <div><strong>Dia ${DB.settings.sendDay}: hora de faturar ${monthLabel(target)}</strong>
@@ -100,6 +119,7 @@ function invoicesView() {
   const content = `
     ${monthBar()}
     ${reminder}
+    ${overdueCard}
 
     <div class="card">
       <div class="section-title"><h2>Comprovantes de ${monthLabel(mk)}</h2><span class="badge info">${rows.length} cliente${rows.length === 1 ? '' : 's'}</span></div>
@@ -159,9 +179,11 @@ function invoicesView() {
 function previewData(inv, c, mk) {
   const ids = new Set(inv.entryIds || []);
   const mids = new Set(inv.moveIds || []);
+  const reversed = reversedIds(DB.moves);
   return invoiceDataFrom(
     DB.entries.filter(e => ids.has(e.id) || (!e.invoiceId && e.clientId === c.id && e.date.slice(0, 7) === mk)),
-    DB.moves.filter(m => mids.has(m.id) || (m.type === 'out' && !m.invoiceId && m.clientId === c.id && m.date.slice(0, 7) === mk)),
+    DB.moves.filter(m => mids.has(m.id) || (m.type === 'out' && !m.invoiceId && !reversed.has(m.id)
+      && m.clientId === c.id && m.date.slice(0, 7) === mk)),
     c,
     DB.items
   );
@@ -240,8 +262,13 @@ function invoiceView(id) {
     ${paymentsCard(inv)}
     <div class="card">
       <div class="kv"><span>Status</span><strong>${statusBadge(ps)}</strong></div>
+      <div class="kv"><span>Vencimento</span><strong>${invoiceOverdue(inv) ? '<span class="badge danger">Vencido em ' + fmtDate(invoiceDueDate(inv)) + '</span>' : fmtDate(invoiceDueDate(inv))}</strong></div>
       <div class="kv"><span>E-mail do cliente</span><strong>${esc((get.client(inv.clientId) || {}).email || 'não cadastrado')}</strong></div>
       <div class="kv"><span>Último envio</span><strong>${fmtDateTime(inv.sentAt)}</strong></div>
+      ${ps !== 'cancelado' ? `<form class="form" data-form="due" data-id="${inv.id}" style="margin-top:8px">
+        <label class="field"><span>Vencimento do comprovante</span><input class="input" type="date" name="dueDate" value="${esc(invoiceDueDate(inv))}"></label>
+        <button class="btn btn-ghost btn-sm" type="submit">${ico('check')} Salvar vencimento</button>
+      </form>` : ''}
     </div>
     <div class="stack">
       <button class="btn btn-primary" data-act="open-mail" data-id="${inv.id}">${ico('mail')} Abrir comprovante em PDF</button>
@@ -271,6 +298,7 @@ function paymentFormView(invId) {
         <div><span>Saldo</span><strong class="accent">${money(balance)}</strong></div>
       </div>
     </div>
+    ${invoiceOverdue(inv) ? `<div class="alert danger">${ico('alert')}<div><strong>Comprovante vencido</strong><span>Venceu em ${fmtDate(invoiceDueDate(inv))} (${Math.max(1, daysBetween(invoiceDueDate(inv), todayISO()))} dia(s)). Receba o saldo ou ajuste o vencimento.</span></div></div>` : ''}
     ${unbilled > 0 ? `<div class="alert warn">${ico('alert')}<div><strong>${money(unbilled)} sem comprovante</strong><span>Há atendimentos novos neste mês que não fazem parte deste documento. Gere um comprovante complementar depois do recebimento.</span></div></div>` : ''}
     <div class="card">
       <div class="section-title"><h2>Serviços deste comprovante</h2></div>
@@ -401,9 +429,11 @@ function configView() {
       <form class="form" data-form="faturamento" style="margin-top:10px">
         <div class="formgrid">
           ${field('Tempo mínimo cobrado (min)', 'minMinutes', st.minMinutes || '', 'type="number" min="0" step="1" inputmode="numeric" placeholder="0 = sem mínimo"')}
+          ${field('Vencimento padrão (dias)', 'dueDays', st.dueDays, 'type="number" min="0" step="1" inputmode="numeric"')}
           <div class="field"><span>Como funciona</span><p class="hint" style="margin-top:10px">Ex.: 20 min trabalhados com mínimo de 30 viram 30 min cobrados; os 20 min trabalhados ficam registrados.</p></div>
         </div>
-        <button class="btn btn-soft" type="submit">${ico('check')} Salvar mínimo</button>
+        <button class="btn btn-soft" type="submit">${ico('check')} Salvar faturamento</button>
+      <p class="hint">O vencimento entra no comprovante novo e pode ser ajustado em cada documento. Use 0 para vencer no mesmo dia.</p>
       </form>
       <div class="setting-row">
         <div class="sr-main"><strong>Próximo número</strong><span>Sequência dos comprovantes</span></div>
@@ -412,11 +442,21 @@ function configView() {
     </div>
 
     <div class="card">
+    <div class="card">
+      <div class="section-title"><h2>Relatórios</h2></div>
+      <p class="hint" style="margin-top:6px">Produção, recebimentos, custo de peças e margem do mês, com exportação em CSV.</p>
+      <button class="btn btn-soft" style="margin-top:10px" data-act="open-reports">${ico('wallet')} Abrir relatórios</button>
+    </div>
+
       <div class="section-title"><h2>Segurança do cofre</h2></div>
       <div class="setting-row">
         <div class="sr-main"><strong>${encrypted ? 'Cofre cifrado' : (st.pin ? 'Cofre sem criptografia' : 'Cofre desativado')}</strong><span>${securityState}</span></div>
       </div>
       <p class="hint" style="margin-top:8px">O cofre se bloqueia sozinho ao sair do app e após 3 minutos sem uso. Depois de 5 PINs errados, o teclado espera antes de aceitar outra tentativa.</p>
+      ${S.vault && bioSupported() ? (DB.settings.vaultBio
+        ? `<button class="btn btn-soft" style="width:100%;margin-top:10px" data-act="bio-disable">${ico('finger')} Desativar biometria</button>`
+        : `<button class="btn btn-soft" style="width:100%;margin-top:10px" data-act="bio-enable">${ico('finger')} Ativar biometria</button>`) : ''}
+      ${bioSupported() ? '<p class="hint">A biometria guarda a chave do cofre no Keystore do aparelho (Android 9+). O PIN continua valendo como reserva.</p>' : ''}
       ${S.vault
         ? `<form class="form" data-form="pin" style="margin-top:10px">
             <div class="formgrid">
@@ -455,6 +495,12 @@ function configView() {
     <div class="card">
       <div class="section-title"><h2>Backup manual</h2></div>
       <p class="hint" style="margin-top:6px">Gere um arquivo e guarde fora do aparelho (nuvem, computador, e-mail). Para restaurar, importe o mesmo arquivo.</p>
+      <form class="form" data-form="export-enc" style="margin-top:10px">
+        ${field('Senha do arquivo (opcional)', 'password', '', 'type="password" autocomplete="new-password" placeholder="Deixe vazio para exportar sem senha"')}
+        ${field('Repetir a senha', 'password2', '', 'type="password" autocomplete="new-password" placeholder="Repita a senha"')}
+        <button class="btn btn-soft" type="submit">${ico('lock')} Exportar backup protegido</button>
+      </form>
+      <p class="hint">Com senha, o arquivo só abre com ela (PBKDF2 + AES-GCM); o TechGestor não guarda essa senha. As cópias automáticas do aparelho continuam sem senha.</p>
       <div class="stack" style="margin-top:10px">
         <button class="btn btn-primary" data-act="export-data">${ico('arrowUp')} Exportar backup (.json)</button>
         <label class="btn btn-ghost" style="cursor:pointer">${ico('arrowDown')} Importar backup

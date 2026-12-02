@@ -173,6 +173,7 @@ function receiptPdf(inv) {
   txt('REFERÊNCIA', col, 8.5, true, 0.45);
   space(14);
   paragraph('Nº ' + (inv.number || '—') + ' · ' + monthLabel(inv.month), R - col, 11, true, 0, 14, col);
+  if (invoiceDueDate(inv)) paragraph('Vencimento: ' + fmtDate(invoiceDueDate(inv)), R - col, 9.5, false, 0.4, 13, col);
   paragraph(inv.sentAt ? 'Enviado em ' + fmtDateTime(inv.sentAt) : 'Documento ainda não enviado', R - col, 9.5, false, 0.4, 13, col);
   paragraph('Situação: ' + (PAY_LABEL[invoicePayStatus(inv)] || '—'), R - col, 9.5, false, 0.4, 13, col);
   y = Math.min(y, leftEnd);
@@ -363,4 +364,144 @@ function sendReceiptWithPdf(inv) {
   toast('PDF salvo em Downloads. Anexe-o ao e-mail que vai abrir.');
   openMailto(inv, false);
   return 'download';
+}
+
+/* ---------- orçamento ---------- */
+function budgetPdf(call) {
+  const c = callClient(call);
+  const tech = DB.settings.tech || {};
+  const pay = DB.settings.pay || {};
+  const R = PDF_W - PDF_M;
+  const pages = [];
+  let ops = [];
+  let y = PDF_H - PDF_M;
+  function flush() { pages.push(ops.join('\n')); ops = []; y = PDF_H - PDF_M; }
+  function space(n) { y -= n; }
+  function ensure(h) { if (y - h < PDF_BOTTOM) flush(); }
+  function txt(s, x, size, bold, gray) {
+    const g = (typeof gray === 'number' ? gray : 0).toFixed(2);
+    ops.push('BT /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf ' + g + ' g 1 0 0 1 ' +
+      x.toFixed(2) + ' ' + y.toFixed(2) + ' Tm (' + pdfText(s) + ') Tj ET');
+  }
+  function txtR(s, xr, size, bold, gray) { txt(s, xr - pdfWidth(s, size, bold), size, bold, gray); }
+  function txtC(s, size, bold, gray) { txt(s, (PDF_W - pdfWidth(s, size, bold)) / 2, size, bold, gray); }
+  function paragraph(s, maxW, size, bold, gray, lead, x) {
+    const left = x == null ? PDF_M : x;
+    pdfWrap(s, maxW, size, bold).forEach(line => {
+      ensure(lead);
+      txt(line, left, size, bold, gray);
+      y -= lead;
+    });
+  }
+  function rule(gray) {
+    ops.push(gray.toFixed(2) + ' G 0.6 w ' + PDF_M + ' ' + y.toFixed(2) + ' m ' +
+      R.toFixed(2) + ' ' + y.toFixed(2) + ' l S');
+  }
+
+  txt('ORÇAMENTO', PDF_M, 9, true, 0.45);
+  txtR('Nº ' + (call.number || '—'), R, 9, true, 0.45);
+  space(26);
+  paragraph(tech.name || 'Prestador de serviços', R - PDF_M, 19, true, 0, 23);
+  const idLine = [];
+  if (tech.doc) idLine.push('CNPJ/CPF ' + tech.doc);
+  const contact = [tech.email, tech.phone].filter(Boolean).join('  ·  ');
+  if (contact) idLine.push(contact);
+  if (idLine.length) paragraph(idLine.join('  ·  '), R - PDF_M, 9.5, false, 0.4, 13);
+  space(10); rule(0.85); space(26);
+
+  const col = PDF_W / 2 + 6;
+  const topY = y;
+  txt('CLIENTE', PDF_M, 8.5, true, 0.45);
+  space(14);
+  paragraph(c ? c.name : '—', col - PDF_M - 14, 12, true, 0, 15);
+  if (c && c.phone) paragraph('Telefone ' + c.phone, col - PDF_M - 14, 9.5, false, 0.4, 13);
+  if (c && c.doc) paragraph('CPF/CNPJ ' + c.doc, col - PDF_M - 14, 9.5, false, 0.4, 13);
+  const leftEnd = y;
+
+  y = topY;
+  txt('EQUIPAMENTO', col, 8.5, true, 0.45);
+  space(14);
+  paragraph(callTitle(call), R - col, 11, true, 0, 14, col);
+  if (call.serial) paragraph('Série ' + call.serial, R - col, 9.5, false, 0.4, 13, col);
+  paragraph('Abertura: ' + fmtDate(call.openedAt), R - col, 9.5, false, 0.4, 13, col);
+  if (call.budget && call.budget.validUntil) paragraph('Válido até: ' + fmtDate(call.budget.validUntil), R - col, 9.5, false, 0.4, 13, col);
+  y = Math.min(y, leftEnd);
+  space(18); rule(0.88); space(24);
+
+  if (call.defect) {
+    txt('RELATO', PDF_M, 8.5, true, 0.45);
+    space(15);
+    paragraph(call.defect, R - PDF_M, 10, false, 0.2, 14);
+    space(12);
+  }
+  txt('ITENS', PDF_M, 8.5, true, 0.45);
+  space(17);
+  const lines = (call.budget && call.budget.lines) || [];
+  if (!lines.length) paragraph('Nenhum item no orçamento.', R - PDF_M, 10, false, 0.45, 14);
+  lines.forEach(l => {
+    const nameLines = pdfWrap(l.desc, R - PDF_M - 96, 10.5, true);
+    ensure(34 + (nameLines.length - 1) * 14);
+    txt(nameLines[0], PDF_M, 10.5, true, 0);
+    txtR(money(lineAmount(l.price, l.qty)), R, 10.5, true, 0);
+    space(14);
+    for (let i = 1; i < nameLines.length; i++) { txt(nameLines[i], PDF_M, 10.5, true, 0); space(14); }
+    txt((l.kind === 'part' ? 'Peça' : 'Serviço') + '  ·  ' + l.qty + ' × ' + money(l.price), PDF_M, 9, false, 0.42);
+    space(16);
+  });
+
+  ensure(120);
+  space(4); rule(0.88); space(22);
+  txt('TOTAL DO ORÇAMENTO', PDF_W / 2 - 14, 11, false, 0.35);
+  txtR(money(budgetTotal(call.budget)), R, 14, true, 0);
+  space(24);
+  if (call.budget && call.budget.note) {
+    paragraph(call.budget.note, R - PDF_M, 9.5, false, 0.4, 13);
+    space(8);
+  }
+  if (pay.pix) {
+    ensure(50);
+    txt('PIX', PDF_M, 8.5, true, 0.45);
+    space(14);
+    paragraph(pay.pix, R - PDF_M, 10, false, 0, 13);
+  }
+  if (pay.bank) {
+    space(4);
+    txt('DADOS BANCÁRIOS', PDF_M, 8.5, true, 0.45);
+    space(14);
+    paragraph(pay.bank, R - PDF_M, 10, false, 0, 13);
+  }
+  ensure(56);
+  space(20); rule(0.9); space(18);
+  txtC('Orçamento gerado com TechGestor', 8.5, false, 0.5);
+  flush();
+  return pdfFile(pages);
+}
+
+function budgetPdfName(call) {
+  const c = callClient(call);
+  const slug = String(c ? c.name : 'cliente')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 30);
+  return 'orcamento-' + (call.number || 'sem-numero') + (slug ? '-' + slug : '') + '.pdf';
+}
+
+function shareBudgetPdf(call) {
+  const bytes = budgetPdf(call);
+  const name = budgetPdfName(call);
+  const subject = 'Orçamento ' + (call.number || '') + ' — ' + (DB.settings.tech.name || 'TechGestor');
+  const body = budgetText(call);
+  const bridge = window.AndroidShare;
+  if (bridge && typeof bridge.sharePdf === 'function') {
+    try {
+      if (bridge.sharePdf(bytesToBase64(bytes), name, subject, body) !== 'text') return;
+    } catch (e) {}
+  }
+  let file = null;
+  try { file = new File([bytes], name, { type: 'application/pdf' }); } catch (e) {}
+  if (file && typeof navigator.share === 'function' && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: subject, text: body }).catch(() => {});
+    return;
+  }
+  downloadPdf(bytes, name);
+  toast('PDF do orçamento salvo em Downloads.');
 }

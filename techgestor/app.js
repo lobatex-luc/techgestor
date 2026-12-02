@@ -1,6 +1,6 @@
 /* ---------------------- estado ---------------------- */
 /* APP_VERSION vem de techgestor/version.js (conferido contra VERSION no build). */
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const DB_KEY = 'techgestor.v2';
 const PREIMPORT_KEY = 'techgestor.v2.preimport';
 const TIMER_KEY = 'techgestor.timer';
@@ -33,6 +33,7 @@ function emptyDB() {
     onboarded: false,
     clients: [],
     items: [],
+    calls: [],
     entries: [],
     moves: [],
     creds: [],
@@ -44,9 +45,13 @@ function emptyDB() {
       autoBackup: true,      // cópia automática na memória do aparelho
       lastAutoBackup: 0,     // instante (ms) da última cópia automática
       nextInvoice: 1,
+      nextCall: 1,            // sequência dos chamados
+      dueDays: 7,             // prazo padrão do comprovante
+      budgetValidDays: 7,     // validade padrão do orçamento
       minMinutes: 0,          // tempo mínimo de cobrança (0 = desligado)
       pin: '',           // legado: só existe até o cofre ser cifrado
       vault: null,       // { v, iter, salt, check }
+      vaultBio: null,    // chave do cofre cifrada pelo Keystore do Android
       pinFails: 0,       // tentativas erradas seguidas
       pinLockUntil: 0,   // teclado do cofre bloqueado até este instante
       tech: { name: '', doc: '', email: '', phone: '', rate: 0 },
@@ -63,7 +68,7 @@ function normalize(raw) {
   const db = emptyDB();
   if (!raw || typeof raw !== 'object') return db;
 
-  ['clients', 'items', 'entries', 'moves', 'creds', 'invoices'].forEach(k => {
+  ['clients', 'items', 'calls', 'entries', 'moves', 'creds', 'invoices'].forEach(k => {
     db[k] = Array.isArray(raw[k]) ? raw[k].filter(x => x && typeof x === 'object') : [];
   });
 
@@ -81,6 +86,13 @@ function normalize(raw) {
   db.settings.autoBackup = st.autoBackup !== false;
   db.settings.lastAutoBackup = Math.max(0, Number(st.lastAutoBackup) || 0);
   db.settings.nextInvoice = Math.max(1, Number(st.nextInvoice) || 1);
+  db.settings.nextCall = Math.max(1, Number(st.nextCall) || 1);
+  db.settings.dueDays = Math.min(180, Math.max(0, Math.round(num(st.dueDays == null ? 7 : st.dueDays))));
+  db.settings.budgetValidDays = Math.min(180, Math.max(1, Math.round(num(st.budgetValidDays == null ? 7 : st.budgetValidDays))));
+  db.settings.vaultBio = st.vaultBio && typeof st.vaultBio === 'object' && st.vaultBio.ct && st.vaultBio.iv
+    ? { v: 1, iv: str(st.vaultBio.iv), ct: str(st.vaultBio.ct) }
+    : null;
+  if (!db.settings.vault) db.settings.vaultBio = null;
   db.onboarded = !!raw.onboarded;
   db.version = DB_VERSION;
 
@@ -108,6 +120,31 @@ function normalize(raw) {
     archived: !!it.archived
   }));
 
+  db.calls = db.calls.map(c => ({
+    id: str(c.id) || uid('call'),
+    number: str(c.number),
+    clientId: str(c.clientId),
+    equipment: str(c.equipment),
+    brand: str(c.brand),
+    model: str(c.model),
+    serial: str(c.serial),
+    defect: str(c.defect),
+    diagnosis: str(c.diagnosis),
+    status: ['aberto', 'orcamento', 'aprovado', 'aguardando', 'pronto', 'entregue', 'cancelado'].indexOf(str(c.status)) >= 0
+      ? str(c.status) : 'aberto',
+    openedAt: /^\d{4}-\d{2}-\d{2}/.test(str(c.openedAt)) ? str(c.openedAt).slice(0, 10) : todayISO(),
+    closedAt: c.closedAt ? str(c.closedAt) : '',
+    deliveredAt: c.deliveredAt ? str(c.deliveredAt) : '',
+    dueDate: /^\d{4}-\d{2}-\d{2}/.test(str(c.dueDate)) ? str(c.dueDate).slice(0, 10) : '',
+    notes: Array.isArray(c.notes) ? c.notes.filter(n => n && typeof n === 'object').map(n => ({
+      at: str(n.at) || new Date().toISOString(),
+      text: str(n.text)
+    })).filter(n => n.text) : [],
+    budget: normalizeBudget(c.budget),
+    createdAt: str(c.createdAt) || new Date().toISOString(),
+    updatedAt: str(c.updatedAt) || str(c.createdAt) || new Date().toISOString()
+  }));
+
   db.entries = db.entries.map(e => ({
     id: str(e.id) || uid('entry'),
     clientId: str(e.clientId),
@@ -124,6 +161,7 @@ function normalize(raw) {
     chamado: str(e.chamado),
     source: e.source === 'timer' ? 'timer' : 'manual',
     invoiceId: e.invoiceId ? str(e.invoiceId) : null,
+    callId: e.callId ? str(e.callId) : null,
     freeReason: str(e.freeReason),
     billNote: str(e.billNote),
     nextDay: !!e.nextDay
@@ -141,6 +179,7 @@ function normalize(raw) {
     salePrice: m.salePrice == null ? null : num(m.salePrice),
     costPrice: m.costPrice == null ? null : num(m.costPrice),
     invoiceId: m.invoiceId ? str(m.invoiceId) : null,
+    callId: m.callId ? str(m.callId) : null,
     reverses: m.reverses ? str(m.reverses) : null
   }));
   /* Congela o preço das movimentações antigas que não guardavam o valor. */
@@ -189,6 +228,7 @@ function normalize(raw) {
     })) : [],
     cancelledAt: i.cancelledAt ? str(i.cancelledAt) : null,
     cancelReason: str(i.cancelReason),
+    dueDate: /^\d{4}-\d{2}-\d{2}/.test(str(i.dueDate)) ? str(i.dueDate).slice(0, 10) : '',
     client: i.client && typeof i.client === 'object' ? invoiceClientDetails(i.client) : null,
     tech: i.tech && typeof i.tech === 'object' ? i.tech : null,
     pay: i.pay && typeof i.pay === 'object' ? i.pay : null
@@ -212,8 +252,11 @@ function normalize(raw) {
       if (!inv.tech) inv.tech = { ...db.settings.tech };
       if (!inv.pay) inv.pay = { ...db.settings.pay };
     }
+    /* Comprovantes antigos não tinham vencimento: usa a emissão + prazo. */
+    if (!inv.dueDate && inv.createdAt) inv.dueDate = addDaysISO(inv.createdAt.slice(0, 10), db.settings.dueDays);
   });
 
+  migrateCalls(db);
   migrateInvoiceLinks(db);
   repairInvoiceNumbers(db);
   return db;
@@ -409,6 +452,17 @@ function pad(n) {
 function todayISO(d = new Date()) {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
+function addDaysISO(iso, days) {
+  const base = /^\d{4}-\d{2}-\d{2}/.test(str(iso)) ? new Date(str(iso).slice(0, 10) + 'T12:00:00') : new Date();
+  base.setDate(base.getDate() + Math.round(num(days)));
+  return todayISO(base);
+}
+function daysBetween(a, b) {
+  const start = new Date(str(a).slice(0, 10) + 'T12:00:00').getTime();
+  const end = new Date(str(b).slice(0, 10) + 'T12:00:00').getTime();
+  if (isNaN(start) || isNaN(end)) return 0;
+  return Math.round((end - start) / 86400000);
+}
 function curMonth() {
   const d = new Date();
   return d.getFullYear() + '-' + pad(d.getMonth() + 1);
@@ -424,6 +478,21 @@ function prevMonth(mk) {
   return addMonths(mk, -1);
 }
 const FREE_REASONS = { garantia: 'Retorno em garantia', cortesia: 'Cortesia', gratuito: 'Atendimento gratuito' };
+const CALL_OPEN = ['aberto', 'orcamento', 'aprovado', 'aguardando', 'pronto'];
+const CALL_STATUS = {
+  aberto: 'Aberto',
+  orcamento: 'Em orçamento',
+  aprovado: 'Aprovado',
+  aguardando: 'Aguardando peça',
+  pronto: 'Pronto para retirada',
+  entregue: 'Entregue',
+  cancelado: 'Cancelado'
+};
+const CALL_TONE = {
+  aberto: 'info', orcamento: 'warn', aprovado: 'info', aguardando: 'warn',
+  pronto: 'ok', entregue: '', cancelado: 'danger'
+};
+const BUDGET_STATUS = { pendente: 'Aguardando aprovação', aprovado: 'Aprovado', recusado: 'Recusado' };
 const PAY_LABEL = { pendente: 'Pendente', enviado: 'Enviado, aguardando pagamento', parcial: 'Parcialmente pago', pago: 'Pago', cancelado: 'Cancelado' };
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const MONTHS_SHORT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
@@ -538,8 +607,157 @@ const get = {
   client: id => DB.clients.find(c => c.id === id),
   item: id => DB.items.find(i => i.id === id),
   cred: id => DB.creds.find(p => p.id === id),
-  invoice: id => DB.invoices.find(i => i.id === id)
+  invoice: id => DB.invoices.find(i => i.id === id),
+  call: id => DB.calls.find(c => c.id === id)
 };
+
+/* ---------------------- chamados e orçamentos ---------------------- */
+function normalizeBudget(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const lines = Array.isArray(raw.lines) ? raw.lines.filter(l => l && typeof l === 'object').map(l => ({
+    id: str(l.id) || uid('bl'),
+    kind: l.kind === 'part' ? 'part' : 'service',
+    itemId: l.itemId ? str(l.itemId) : null,
+    desc: str(l.desc),
+    qty: Math.max(1, num(l.qty) || 1),
+    price: Math.max(0, num(l.price))
+  })).filter(l => l.desc) : [];
+  return {
+    lines,
+    status: ['pendente', 'aprovado', 'recusado'].indexOf(raw.status) >= 0 ? raw.status : 'pendente',
+    validUntil: /^\d{4}-\d{2}-\d{2}/.test(str(raw.validUntil)) ? str(raw.validUntil).slice(0, 10) : '',
+    note: str(raw.note),
+    createdAt: str(raw.createdAt),
+    decidedAt: str(raw.decidedAt)
+  };
+}
+function budgetTotal(budget) {
+  return round2(sum((budget && budget.lines) || [], l => lineAmount(l.price, l.qty)));
+}
+function callServices(call) {
+  return call ? DB.entries.filter(e => e.callId === call.id).sort((a, b) => a.date.localeCompare(b.date)) : [];
+}
+function callParts(call) {
+  if (!call) return [];
+  const reversed = new Set(DB.moves.filter(m => m.reverses).map(m => m.reverses));
+  return DB.moves
+    .filter(m => m.callId === call.id && m.type === 'out' && !reversed.has(m.id))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+function callIsOpen(call) {
+  return !!call && CALL_OPEN.indexOf(call.status) >= 0;
+}
+function openCalls() {
+  return DB.calls.filter(callIsOpen);
+}
+function nextCallNumber(draft) {
+  const taken = new Set((draft.calls || []).map(c => c.number));
+  let n = Math.max(1, Number(draft.settings.nextCall) || 1);
+  while (taken.has(String(n).padStart(4, '0'))) n += 1;
+  draft.settings.nextCall = n + 1;
+  return String(n).padStart(4, '0');
+}
+/* Chamados antigos: o número digitado no atendimento vira um chamado entregue,
+   agrupado por cliente e número, para o histórico não se perder. */
+function migrateCalls(db) {
+  const byNumber = new Map();
+  db.calls.forEach(c => byNumber.set(c.clientId + '|' + c.number, c));
+  db.entries
+    .slice()
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .forEach(e => {
+      if (e.callId && db.calls.some(c => c.id === e.callId)) return;
+      const number = str(e.chamado).trim();
+      if (!number || !db.clients.some(c => c.id === e.clientId)) return;
+      const key = e.clientId + '|' + number;
+      let call = byNumber.get(key);
+      if (!call) {
+        call = {
+          id: uid('call'),
+          number,
+          clientId: e.clientId,
+          equipment: '',
+          brand: '',
+          model: '',
+          serial: '',
+          defect: str(e.description),
+          diagnosis: '',
+          status: 'entregue',
+          openedAt: e.date,
+          closedAt: e.date,
+          deliveredAt: e.date,
+          dueDate: '',
+          notes: [{ at: new Date().toISOString(), text: 'Chamado migrado da versão anterior (número digitado no atendimento).' }],
+          budget: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        db.calls.push(call);
+        byNumber.set(key, call);
+      }
+      e.callId = call.id;
+    });
+  const ids = new Set(db.calls.map(c => c.id));
+  db.entries.forEach(e => { if (e.callId && !ids.has(e.callId)) e.callId = null; });
+  db.moves.forEach(m => { if (m.callId && !ids.has(m.callId)) m.callId = null; });
+}
+
+function invoiceDueDate(inv) {
+  if (!inv) return '';
+  if (inv.dueDate) return inv.dueDate;
+  if (inv.createdAt) return addDaysISO(inv.createdAt.slice(0, 10), DB.settings.dueDays);
+  return '';
+}
+function invoiceOverdue(inv) {
+  const due = invoiceDueDate(inv);
+  return !!due && due < todayISO() && invoicePayStatus(inv) !== 'cancelado' && invoiceBalance(inv) > 0.005;
+}
+function overdueInvoices() {
+  return DB.invoices.filter(invoiceOverdue)
+    .sort((a, b) => invoiceDueDate(a).localeCompare(invoiceDueDate(b)));
+}
+function overdueTotal() {
+  return round2(sum(overdueInvoices(), invoiceBalance));
+}
+
+/* Números do relatório do mês: produção, dinheiro recebido e custo de peças. */
+function reportFor(mk) {
+  const invs = DB.invoices.filter(i => i.month === mk && invoicePayStatus(i) !== 'cancelado');
+  const billed = round2(sum(invs, i => num(i.total)));
+  const services = round2(sum(invs, invoiceHoursValue));
+  const partsBilled = round2(sum(invs, i => num(i.parts)));
+  const unbilled = round2(sum(DB.clients.filter(c => !c.archived), c => unbilledTotal(c.id, mk)));
+  const received = round2(sum(DB.invoices, inv => {
+    if (invoicePayStatus(inv) === 'cancelado') return 0;
+    return sum((inv.payments || []).filter(p => str(p.at).slice(0, 7) === mk),
+      p => (p.type === 'refund' ? -1 : 1) * num(p.amount));
+  }));
+  const outs = DB.moves.filter(m => m.type === 'out' && m.date.slice(0, 7) === mk
+    && !DB.moves.some(x => x.reverses === m.id));
+  const partsRevenue = round2(sum(outs, m => lineAmount(movePrice(m), m.qty)));
+  const partsCost = round2(sum(outs, m => lineAmount(
+    m.costPrice != null ? m.costPrice : (get.item(m.itemId) || {}).costPrice, m.qty)));
+  const minutes = sum(DB.entries.filter(e => e.date.slice(0, 7) === mk), billedMinutes);
+  const produced = round2(billed + unbilled);
+  return {
+    month: mk,
+    billed,
+    received,
+    services,
+    partsBilled,
+    partsRevenue,
+    partsCost,
+    unbilled,
+    produced,
+    margin: round2(produced - partsCost),
+    minutes,
+    invoiceCount: invs.length,
+    callsOpened: DB.calls.filter(c => String(c.openedAt).slice(0, 7) === mk).length,
+    callsDelivered: DB.calls.filter(c => String(c.deliveredAt).slice(0, 7) === mk).length,
+    callsOpen: openCalls().length,
+    overdue: overdueTotal()
+  };
+}
 
 /* Valor/hora do cliente, usado apenas quando o lançamento não tem um gravado. */
 function rateOf(clientId) {
@@ -583,14 +801,21 @@ function movePrice(m) {
   const it = get.item(m.itemId);
   return it ? num(it.salePrice) : 0;
 }
+/* Peças devolvidas continuam no histórico, mas não entram em cobrança. */
+function reversedIds(list) {
+  const set = new Set();
+  (list || []).forEach(m => { if (m.reverses) set.add(m.reverses); });
+  return set;
+}
 function moveName(m) {
   if (m.itemName) return m.itemName;
   const it = get.item(m.itemId);
   return it ? it.name : 'Item removido';
 }
 function partsOf(clientId, mk) {
+  const reversed = reversedIds(DB.moves);
   return sum(
-    DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk),
+    DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk && !reversed.has(m.id)),
     m => lineAmount(movePrice(m), m.qty)
   );
 }
@@ -692,9 +917,10 @@ function invoiceDataFrom(entries, moves, c, items) {
   };
 }
 function invoiceData(c, mk) {
+  const reversed = reversedIds(DB.moves);
   return invoiceDataFrom(
     DB.entries.filter(e => e.clientId === c.id && e.date.slice(0, 7) === mk),
-    DB.moves.filter(m => m.type === 'out' && m.clientId === c.id && m.date.slice(0, 7) === mk),
+    DB.moves.filter(m => m.type === 'out' && m.clientId === c.id && m.date.slice(0, 7) === mk && !reversed.has(m.id)),
     c,
     DB.items
   );
@@ -774,7 +1000,9 @@ function unbilledEntries(clientId, mk) {
   return DB.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk && !e.invoiceId);
 }
 function unbilledMoves(clientId, mk) {
-  return DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk && !m.invoiceId);
+  const reversed = reversedIds(DB.moves);
+  return DB.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk
+    && !m.invoiceId && !reversed.has(m.id));
 }
 function unbilledTotal(clientId, mk) {
   const hours = sum(unbilledEntries(clientId, mk), entryValue);
@@ -824,7 +1052,9 @@ function buildInvoice(draft, clientId, mk, { number } = {}) {
     .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
     .pop() || null;
   const newEntries = draft.entries.filter(e => e.clientId === clientId && e.date.slice(0, 7) === mk && !e.invoiceId);
-  const newMoves = draft.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk && !m.invoiceId);
+  const reversed = reversedIds(draft.moves);
+  const newMoves = draft.moves.filter(m => m.type === 'out' && m.clientId === clientId && m.date.slice(0, 7) === mk
+    && !m.invoiceId && !reversed.has(m.id));
   let inv = open;
 
   if (!inv) {
@@ -841,7 +1071,8 @@ function buildInvoice(draft, clientId, mk, { number } = {}) {
       moveIds: [],
       payments: [],
       cancelledAt: null,
-      cancelReason: ''
+      cancelReason: '',
+      dueDate: addDaysISO(todayISO(), draft.settings.dueDays)
     };
     draft.invoices.push(inv);
   } else if (number && String(number).trim() && String(number).trim() !== inv.number) {
@@ -901,6 +1132,7 @@ function receiptText(inv) {
   if (c && c.address) lines.push('Endereço: ' + c.address);
   lines.push('Referência: ' + monthLabel(inv.month));
   lines.push('Número: ' + (inv.number || '—'));
+  if (invoiceDueDate(inv)) lines.push('Vencimento: ' + fmtDate(invoiceDueDate(inv)));
   lines.push('Situação: ' + (PAY_LABEL[invoicePayStatus(inv)] || '—'));
   lines.push('');
   lines.push('SERVIÇOS');
@@ -1003,6 +1235,7 @@ function clientOptions(selected, includeAll) {
 
 const NAV = [
   ['inicio', 'Início', 'home'],
+  ['chamados', 'Chamados', 'parts'],
   ['clientes', 'Clientes', 'users'],
   ['estoque', 'Estoque', 'box'],
   ['senhas', 'Senhas', 'lock'],

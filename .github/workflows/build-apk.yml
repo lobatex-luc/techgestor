@@ -55,8 +55,10 @@ jobs:
           done
           echo "scripts ok"
 
-      - name: Rodar testes do núcleo financeiro
-        run: node tests/finance.test.js
+      - name: Rodar testes automatizados
+        run: |
+          node tests/finance.test.js
+          node tests/calls.test.js
 
       - name: Conferir keystore de release
         run: |
@@ -117,8 +119,8 @@ jobs:
             O APK oficial é assinado com a chave de release do TechGestor e pode ser instalado
             sobre a versão anterior com a mesma assinatura, preservando os dados do aparelho.
 
-            Nesta versão: pagamentos parciais com saldo e histórico, comprovantes complementares
-            para atendimentos novos, bloqueio de itens já pagos com estorno, cancelamento no lugar
-            da exclusão, arquivamento de clientes, tempo mínimo de cobrança, retornos gratuitos,
-            cronômetro com cancelamento e relógio monotônico, estoque com estorno e arquivamento,
-            e validação completa de backups com tela de recuperação.
+            Nesta versão: chamados com situação, equipamento e histórico; orçamento com
+            aprovação e PDF; peças usadas com baixa no estoque e devolução fora da cobrança;
+            vencimento com aviso de atraso; relatórios do mês com exportação em CSV; backup
+            exportado com senha; e desbloqueio do cofre por biometria no Android 9+, mantendo
+            o PIN como reserva. Tudo continua funcionando sem internet.

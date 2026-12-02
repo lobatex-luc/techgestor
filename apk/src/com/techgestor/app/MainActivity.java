@@ -10,10 +10,14 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.app.KeyguardManager;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,6 +25,8 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -43,6 +49,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.KeyStore;
+import java.util.concurrent.Executor;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -106,6 +119,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new BackupBridge(), "AndroidBackup");
         web.addJavascriptInterface(new ClockBridge(), "AndroidClock");
         web.addJavascriptInterface(new ClipboardBridge(), "AndroidClipboard");
+        web.addJavascriptInterface(new BiometricsBridge(), "AndroidBiometrics");
 
         web.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -344,6 +358,171 @@ public class MainActivity extends Activity {
      *
      * Tudo devolve uma string JSON: {"ok":true,...} ou {"ok":false,"error":"..."}.
      */
+    /**
+     * Biometria do cofre (Android 9+).
+     *
+     * A chave AES do cofre é guardada cifrada por uma chave do Android
+     * Keystore (não exportável). O acesso passa pelo BiometricPrompt desta
+     * ponte; se o aparelho não tiver biometria, o PIN continua sendo o único
+     * caminho. Sem dependências externas (nada de AndroidX).
+     */
+    private class BiometricsBridge {
+        private static final String ALIAS = "techgestor.vault.bio";
+        private final Executor mainExecutor = new Executor() {
+            @Override
+            public void execute(Runnable command) {
+                runOnUiThread(command);
+            }
+        };
+
+        @JavascriptInterface
+        public boolean available() {
+            if (Build.VERSION.SDK_INT < 28) return false;
+            try {
+                PackageManager pm = getPackageManager();
+                boolean hardware = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+                        || pm.hasSystemFeature(PackageManager.FEATURE_FACE)
+                        || pm.hasSystemFeature(PackageManager.FEATURE_IRIS);
+                KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                return hardware && km != null && km.isDeviceSecure();
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        /** Cifra a chave bruta do cofre (base64) e devolve {ok,iv,ct}. */
+        @JavascriptInterface
+        public String seal(final String keyBase64) {
+            JSONObject res = new JSONObject();
+            try {
+                if (Build.VERSION.SDK_INT < 28) throw new Exception("android antigo");
+                byte[] plain = Base64.decode(keyBase64, Base64.NO_WRAP);
+                SecretKey key = ensureKey();
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+                byte[] ct = cipher.doFinal(plain);
+                res.put("ok", true);
+                res.put("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP));
+                res.put("ct", Base64.encodeToString(ct, Base64.NO_WRAP));
+            } catch (Exception e) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", "Não foi possível guardar a chave no aparelho.");
+                } catch (Exception ignored) {
+                }
+            }
+            return res.toString();
+        }
+
+        /** Pede a biometria e devolve a chave do cofre por techGestorBioResult. */
+        @JavascriptInterface
+        public String open(final String payloadJson) {
+            if (Build.VERSION.SDK_INT < 28) return "erro";
+            final JSONObject payload;
+            try {
+                payload = new JSONObject(payloadJson);
+            } catch (Exception e) {
+                return "erro";
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final String iv = payload.getString("iv");
+                        final String ct = payload.getString("ct");
+                        BiometricPrompt.Builder builder = new BiometricPrompt.Builder(MainActivity.this)
+                                .setTitle("Cofre do TechGestor")
+                                .setSubtitle("Confirme para abrir as senhas")
+                                .setNegativeButton("Usar PIN", mainExecutor, new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        finishBio("{\"ok\":false,\"error\":\"Biometria cancelada. Use o PIN.\"}");
+                                    }
+                                });
+                        BiometricPrompt prompt = builder.build();
+                        prompt.authenticate(new CancellationSignal(), mainExecutor,
+                                new BiometricPrompt.AuthenticationCallback() {
+                                    @Override
+                                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                        try {
+                                            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                                            cipher.init(Cipher.DECRYPT_MODE, loadKey(),
+                                                    new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
+                                            byte[] plain = cipher.doFinal(Base64.decode(ct, Base64.NO_WRAP));
+                                            JSONObject out = new JSONObject();
+                                            out.put("ok", true);
+                                            out.put("key", Base64.encodeToString(plain, Base64.NO_WRAP));
+                                            finishBio(out.toString());
+                                        } catch (Exception e) {
+                                            finishBio("{\"ok\":false,\"error\":\"Não foi possível abrir o cofre. Use o PIN.\"}");
+                                        }
+                                    }
+
+                                    @Override
+                                    public void onAuthenticationError(int code, CharSequence message) {
+                                        finishBio("{\"ok\":false,\"error\":\"Biometria não confirmada. Use o PIN.\"}");
+                                    }
+
+                                    @Override
+                                    public void onAuthenticationFailed() {
+                                        // O prompt continua aberto para tentar de novo.
+                                    }
+                                });
+                    } catch (Exception e) {
+                        finishBio("{\"ok\":false,\"error\":\"Biometria indisponível neste aparelho.\"}");
+                    }
+                }
+            });
+            return "ok";
+        }
+
+        @JavascriptInterface
+        public String remove() {
+            try {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
+                return "ok";
+            } catch (Exception e) {
+                return "erro";
+            }
+        }
+
+        private SecretKey ensureKey() throws Exception {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(ALIAS)) return (SecretKey) ks.getKey(ALIAS, null);
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build();
+            kg.init(spec);
+            return kg.generateKey();
+        }
+
+        private SecretKey loadKey() throws Exception {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(ALIAS)) throw new Exception("sem chave");
+            return (SecretKey) ks.getKey(ALIAS, null);
+        }
+
+        private void finishBio(String json) {
+            final WebView target = web;
+            if (target == null) return;
+            target.post(new Runnable() {
+                @Override
+                public void run() {
+                    target.evaluateJavascript(
+                            "window.techGestorBioResult && window.techGestorBioResult(" + JSONObject.quote(json) + ")",
+                            null);
+                }
+            });
+        }
+    }
     private class BackupBridge {
         private final BackupStore store = new BackupStore(MainActivity.this);
 
