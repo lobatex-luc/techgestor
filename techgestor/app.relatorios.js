@@ -92,9 +92,44 @@ function shareCsv(name, text, subject) {
 }
 
 function reportsView() {
-  const mk = S.month;
-  const r = reportFor(mk);
-  const overdue = overdueInvoices();
+     const mk = S.month;
+   const r = reportFor(mk);
+   const overdue = overdueInvoices();
+
+   /* Gráfico de barras dos últimos 6 meses (produzido / faturado / recebido). */
+   const chartMonths = [];
+   let cm = mk;
+   for (let i = 0; i < 6; i++) { chartMonths.unshift(cm); cm = prevMonth(cm); }
+   const chartData = chartMonths.map(m => ({ m, r: reportFor(m) }));
+   const chartMax = Math.max(1, ...chartData.map(d => Math.max(d.r.produced, d.r.billed, d.r.received)));
+   const chartW = 320, chartH = 120, barW = 10, gap = 4, groupGap = 14;
+   const groups = chartData.length;
+   const groupW = 3 * barW + 2 * gap;
+   const totalW = groups * (groupW + groupGap) - groupGap;
+   const offsetX = (chartW - totalW) / 2;
+   let bars = '';
+   chartData.forEach((d, i) => {
+     const x0 = offsetX + i * (groupW + groupGap);
+     const vals = [d.r.produced, d.r.billed, d.r.received];
+     const colors = ['#94a3b8', '#2563eb', '#16a34a'];
+     vals.forEach((v, j) => {
+       const h = Math.round((v / chartMax) * chartH);
+       const x = x0 + j * (barW + gap);
+       const y = chartH - h;
+       bars += `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="2" fill="${colors[j]}" />`;
+     });
+     bars += `<text x="${x0 + groupW / 2}" y="${chartH + 14}" text-anchor="middle" font-size="9" fill="currentColor" opacity="0.6">${esc(monthShort(d.m))}</text>`;
+   });
+   const chartSvg = `
+     <svg viewBox="0 0 ${chartW} ${chartH + 22}" width="100%" height="auto" role="img" aria-label="Produção, faturamento e recebimento dos últimos 6 meses">
+       <line x1="0" y1="${chartH}" x2="${chartW}" y2="${chartH}" stroke="currentColor" opacity="0.15" />
+       ${bars}
+     </svg>
+     <div class="legend" style="display:flex;gap:12px;font-size:11px;opacity:0.7;margin-top:4px">
+       <span><span style="display:inline-block;width:10px;height:10px;background:#94a3b8;border-radius:2px;margin-right:4px"></span>Produzido</span>
+       <span><span style="display:inline-block;width:10px;height:10px;background:#2563eb;border-radius:2px;margin-right:4px"></span>Faturado</span>
+       <span><span style="display:inline-block;width:10px;height:10px;background:#16a34a;border-radius:2px;margin-right:4px"></span>Recebido</span>
+     </div>`;
   const prevMk = prevMonth(mk);
   const pr = reportFor(prevMk);
   /* Variação percentual só faz sentido quando o mês anterior teve valor. */
@@ -154,6 +189,10 @@ function reportsView() {
       <div class="kv"><span>Faturado</span><strong>${money(r.billed)}${variation(r.billed, pr.billed)}</strong></div>
       <div class="kv"><span>Recebido</span><strong>${money(r.received)}${variation(r.received, pr.received)}</strong></div>
       <p class="hint">${pr.produced > 0.005 ? 'Variação sobre ' + monthLabel(prevMk) + '.' : 'Sem produção em ' + monthLabel(prevMk) + ' para comparar.'}</p>
+    </div>
+    <div class="card">
+      <div class="section-title"><h2>Últimos 6 meses</h2></div>
+      ${chartSvg}
     </div>
     <div class="stack">
       <button class="btn btn-primary" data-act="export-csv">${ico('arrowUp')} Exportar CSV de ${monthShort(mk)}</button>

@@ -47,10 +47,16 @@ window.techGestorScreenProtected = request => {
   render();
 };
 
+function resolvedTheme() {
+  const t = DB.settings.theme;
+  if (t === 'auto') return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  return t === 'dark' ? 'dark' : 'light';
+}
 function render() {
-  document.documentElement.dataset.theme = DB.settings.theme === 'dark' ? 'dark' : 'light';
+  const rt = resolvedTheme();
+  document.documentElement.dataset.theme = rt;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', DB.settings.theme === 'dark' ? '#0b1220' : '#f4f6fb');
+  if (meta) meta.setAttribute('content', rt === 'dark' ? '#0b1220' : '#f4f6fb');
   if (LOAD_ERROR) {
     appEl.innerHTML = recoveryView();
     return;
@@ -1711,6 +1717,7 @@ document.addEventListener('submit', async ev => {
     const repeat = String(data.password2 == null ? '' : data.password2);
     if (password !== repeat) return toast('As senhas não conferem.');
     if (password && password.length < 6) return toast('Use uma senha com pelo menos 6 caracteres.');
+    if (!password && !confirm('Exportar sem senha? O arquivo poderá ser lido por qualquer pessoa que o tiver.')) return;
     try {
       await exportBackupWithPassword(password);
     } catch (e) {
@@ -1801,5 +1808,12 @@ setInterval(() => {
     el.textContent = fmtClock(timerElapsed());
   }
 }, 500);
+
+if (window.matchMedia) {
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const cb = () => { if (DB.settings.theme === 'auto') render(); };
+  if (typeof mq.addEventListener === 'function') mq.addEventListener('change', cb);
+  else if (typeof mq.addListener === 'function') mq.addListener(cb);
+}
 
 render();

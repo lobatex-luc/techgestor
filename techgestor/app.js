@@ -80,7 +80,7 @@ function normalize(raw) {
   db.settings.vault = st.vault && typeof st.vault === 'object' && st.vault.salt ? st.vault : null;
   db.settings.pinFails = Math.max(0, Math.round(num(st.pinFails)));
   db.settings.pinLockUntil = Math.max(0, Number(st.pinLockUntil) || 0);
-  db.settings.theme = st.theme === 'dark' ? 'dark' : 'light';
+  db.settings.theme = st.theme === 'dark' ? 'dark' : st.theme === 'auto' ? 'auto' : 'light';
   db.settings.autoSend = !!st.autoSend;
   db.settings.sendDay = Math.min(28, Math.max(1, Number(st.sendDay) || 5));
   db.settings.autoBackup = st.autoBackup !== false;

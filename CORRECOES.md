@@ -1,5 +1,11 @@
 # Correções aplicadas
 
+## Versão 2.3.2
+
+- **Gráfico nos relatórios**: os relatórios agora mostram um gráfico de barras dos últimos 6 meses (produzido, faturado e recebido).
+- **Tema automático**: além de Claro e Escuro, o app pode seguir o tema do sistema (opção Auto), atualizando ao mudar a preferência do aparelho.
+- **Backup sem senha**: ao exportar um backup sem senha, o app pede confirmação, evitando arquivo legível por engano.
+
 ## Versão 2.3.1
 
 - **Comprovantes na ficha do cliente**: a ficha agora lista os últimos

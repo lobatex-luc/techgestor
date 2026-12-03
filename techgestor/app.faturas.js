@@ -388,6 +388,7 @@ function configView() {
       <div class="segmented" style="margin-top:8px">
         <button class="${st.theme === 'light' ? 'on' : ''}" data-act="set-theme" data-v="light">${ico('sun')} Claro</button>
         <button class="${st.theme === 'dark' ? 'on' : ''}" data-act="set-theme" data-v="dark">${ico('moon')} Escuro</button>
+        <button class="${st.theme === 'auto' ? 'on' : ''}" data-act="set-theme" data-v="auto">${ico('settings')} Auto</button>
       </div>
     </div>
 
