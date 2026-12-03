@@ -687,6 +687,10 @@ document.addEventListener('click', ev => {
     case 'preview':
       push({ name: 'preview', clientId: id, month: btn.dataset.month || S.month });
       break;
+    case 'client-invoices':
+      S.q.invClient = id;
+      go('faturas');
+      break;
     case 'view-invoice':
       push({ name: 'fatura', id });
       break;

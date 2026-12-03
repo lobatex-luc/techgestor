@@ -34,7 +34,7 @@ function callRow(call) {
         <span>nº ${esc(call.number || '—')} · ${fmtDate(call.openedAt)}${services ? ' · ' + services + ' serviço(s)' : ''}${parts ? ' · ' + parts + ' peça(s)' : ''}</span>
       </div>
       <div class="li-end">
-        ${callStatusBadge(call.status)}
+        ${callStatusBadge(call.status)}${callIsOpen(call) && call.dueDate && call.dueDate < todayISO() ? ' <span class="badge danger">Prazo vencido</span>' : ''}
         <span class="li-sub">${callIsOpen(call) ? callDaysOpen(call) + ' dia(s)' : fmtDate(call.deliveredAt || call.closedAt || call.openedAt)}</span>
       </div>
     </button>`;
@@ -49,7 +49,7 @@ function callsView() {
     return !q || text.includes(q);
   });
   const list = all
-    .filter(call => filter === 'todos' ? true : filter === 'entregues' ? !callIsOpen(call) : callIsOpen(call))
+    .filter(call => filter === 'todos' ? true : filter === 'prontos' ? call.status === 'pronto' : filter === 'entregues' ? !callIsOpen(call) : callIsOpen(call))
     .sort((a, b) => String(b.openedAt).localeCompare(String(a.openedAt)) || String(b.number).localeCompare(String(a.number)));
   S.listRender = () => list.length ? list.map(callRow).join('') : emptyBox('Nenhum chamado aqui', 'Abra um chamado para registrar equipamento, orçamento e peças.');
   const open = openCalls();
@@ -70,6 +70,7 @@ function callsView() {
     </div>
     <div class="segmented" style="margin-bottom:8px">
       <button class="${filter === 'abertos' ? 'on' : ''}" data-act="call-filter" data-v="abertos">Abertos</button>
+      <button class="${filter === 'prontos' ? 'on' : ''}" data-act="call-filter" data-v="prontos">Prontos</button>
       <button class="${filter === 'entregues' ? 'on' : ''}" data-act="call-filter" data-v="entregues">Fechados</button>
       <button class="${filter === 'todos' ? 'on' : ''}" data-act="call-filter" data-v="todos">Todos</button>
     </div>

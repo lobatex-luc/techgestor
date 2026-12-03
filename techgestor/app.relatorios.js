@@ -95,6 +95,15 @@ function reportsView() {
   const mk = S.month;
   const r = reportFor(mk);
   const overdue = overdueInvoices();
+  const prevMk = prevMonth(mk);
+  const pr = reportFor(prevMk);
+  /* Variação percentual só faz sentido quando o mês anterior teve valor. */
+  const variation = (now, before) => {
+    if (before <= 0.005) return '';
+    const pct = Math.round(((now - before) / before) * 100);
+    if (!pct) return ' <span class="badge">igual</span>';
+    return ` <span class="badge ${pct > 0 ? 'ok' : 'danger'}">${pct > 0 ? '+' : ''}${pct}%</span>`;
+  };
   const clients = DB.clients.map(c => {
     const invs = DB.invoices.filter(i => i.clientId === c.id && i.month === mk && invoicePayStatus(i) !== 'cancelado');
     const billed = round2(sum(invs, i => num(i.total)));
@@ -138,6 +147,13 @@ function reportsView() {
         <div class="li-main"><strong>${esc(x.c.name)}</strong><span>${fmtMinutes(num(x.hours) * 60)} · peças ${money(x.parts)}${x.unbilled > 0.005 ? ' · sem comprovante ' + money(x.unbilled) : ''}</span></div>
         <div class="li-end"><strong>${money(x.billed + x.unbilled)}</strong><span class="li-sub">recebido ${money(x.received)}</span></div>
       </div>`).join('') : emptyBox('Sem movimento no mês', 'Lance horas, peças ou comprovantes para ver o relatório.')}
+    </div>
+    <div class="card">
+      <div class="section-title"><h2>Comparado com ${monthShort(prevMk)}</h2></div>
+      <div class="kv"><span>Produzido</span><strong>${money(r.produced)}${variation(r.produced, pr.produced)}</strong></div>
+      <div class="kv"><span>Faturado</span><strong>${money(r.billed)}${variation(r.billed, pr.billed)}</strong></div>
+      <div class="kv"><span>Recebido</span><strong>${money(r.received)}${variation(r.received, pr.received)}</strong></div>
+      <p class="hint">${pr.produced > 0.005 ? 'Variação sobre ' + monthLabel(prevMk) + '.' : 'Sem produção em ' + monthLabel(prevMk) + ' para comparar.'}</p>
     </div>
     <div class="stack">
       <button class="btn btn-primary" data-act="export-csv">${ico('arrowUp')} Exportar CSV de ${monthShort(mk)}</button>

@@ -44,8 +44,7 @@ function invoiceDoc(c, mk, data, number, status, saved) {
     </div>
     <div class="receipt-parties">
       <div class="rp"><em>Cliente</em><strong>${esc(c.name)}</strong><span>${esc(c.doc || '')}</span><span>${esc(c.address || '')}</span></div>
-      <div class="rp"><em>Referência</em><strong>Nº ${esc(number)} · ${monthLabel(mk)}</strong><span>${sentAt ? 'Enviado em ' + fmtDateTime(sentAt) : 'Documento ainda não enviado'}</span></div>
-          <span>${saved && invoiceDueDate(saved) ? 'Vencimento em ' + fmtDate(invoiceDueDate(saved)) : ''}</span>
+      <div class="rp"><em>Referência</em><strong>Nº ${esc(number)} · ${monthLabel(mk)}</strong><span>${sentAt ? 'Enviado em ' + fmtDateTime(sentAt) : 'Documento ainda não enviado'}</span>${saved && invoiceDueDate(saved) ? `<span>Vencimento em ${fmtDate(invoiceDueDate(saved))}</span>` : ''}</div>
     </div>
     <div class="receipt-sub">Serviços prestados</div>
     ${services}

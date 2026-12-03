@@ -1,5 +1,19 @@
 # Correções aplicadas
 
+## Versão 2.3.1
+
+- **Comprovantes na ficha do cliente**: a ficha agora lista os últimos
+  comprovantes do cliente (mês, número, situação e saldo), com atalho para
+  abrir o documento e para ver o histórico completo já filtrado em Faturas.
+- **Filtro Prontos nos chamados**: além de Abertos, Fechados e Todos, a lista
+  ganhou a aba Prontos, para ver de uma vez o que está esperando retirada.
+- **Prazo vencido na lista de chamados**: o cartão do chamado mostra o aviso de
+  prazo vencido, sem precisar abrir a ficha.
+- **Relatórios comparam com o mês anterior**: o relatório mostra a variação de
+  produzido, faturado e recebido em relação ao mês anterior.
+- **Vencimento no lugar certo do comprovante**: a data de vencimento passou a
+  ficar dentro do bloco de referência do documento, em vez de solta ao lado.
+
 ## Versão 2.3.0
 
 - **Chamados de verdade**: cada chamado tem número, cliente, equipamento

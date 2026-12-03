@@ -194,6 +194,9 @@ function clientView(id) {
   const parts = partsOf(id, mk);
   const total = hoursValue + parts;
   const invs = DB.invoices.filter(i => i.clientId === id && i.month === mk && invoicePayStatus(i) !== 'cancelado');
+  const allInvs = DB.invoices
+    .filter(i => i.clientId === id && invoicePayStatus(i) !== 'cancelado')
+    .sort((a, b) => (b.month || '').localeCompare(a.month || '') || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const received = round2(sum(invs, i => invoiceReceived(i)));
   const pending = round2(Math.max(0, round2(sum(invs, i => num(i.total))) - received) + unbilledTotal(id, mk));
   const mine = S.timer && S.timer.clientId === id ? S.timer : null;
@@ -242,6 +245,18 @@ function clientView(id) {
       <div><span>A receber</span><strong class="accent">${money(pending)}</strong></div>
     </div>
     <p class="hint">Previsto em ${monthLabel(mk)}: ${money(total)} · valor/hora ${money(c.rate)}</p>
+
+    <div class="section-title"><h2>Comprovantes</h2>${allInvs.length ? `<button class="linkbtn" data-act="client-invoices" data-id="${c.id}">ver todos</button>` : ''}</div>
+    <div class="list">
+      ${allInvs.length ? allInvs.slice(0, 4).map(inv => {
+        const ps = invoicePayStatus(inv);
+        return `<button class="li" data-act="view-invoice" data-id="${inv.id}">
+          <div class="avatar">${ico('receipt')}</div>
+          <div class="li-main"><strong>${monthLabel(inv.month)} · nº ${esc(inv.number || '—')}</strong><span>total ${money(inv.total)}${ps === 'parcial' ? ' · recebido ' + money(invoiceReceived(inv)) : ''}</span></div>
+          <div class="li-end">${statusBadge(ps)}${ps !== 'pago' && invoiceBalance(inv) > 0 ? `<span class="li-sub">falta ${money(invoiceBalance(inv))}</span>` : ''}</div>
+        </button>`;
+      }).join('') : emptyBox('Nenhum comprovante', 'Abra o comprovante do mês em Faturas para gerar o primeiro documento.')}
+    </div>
 
     <div class="card">
       <div class="timer-head">
