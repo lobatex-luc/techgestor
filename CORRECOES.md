@@ -1,5 +1,13 @@
 # Correções aplicadas
 
+## Versão 2.3.4
+
+- **Ícones maiores na barra inferior**: os ícones voltaram a ficar maiores
+  (25 px, contra 22 px) e os nomes cresceram um pouco, sem quebrar a linha.
+- **Nada cortado em telas estreitas**: até 374 px de largura o espaço entre as
+  abas diminui (o ícone não); abaixo de 340 px só o nome fica um pouco menor,
+  para "Chamados" não terminar em "Chamado…".
+
 ## Versão 2.3.3
 
 - **Barra inferior em uma linha só**: as seis abas (Início, Chamados, Clientes,
