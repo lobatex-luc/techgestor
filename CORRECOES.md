@@ -1,5 +1,26 @@
 # Correções aplicadas
 
+## Versão 2.4.1
+
+- **Backup automático diário**: a cópia deixou de sair a cada 6 horas de uso e
+  passou a sair uma vez por dia — a primeira vez que o app é aberto no dia. A
+  comparação é por data (`DB.settings.lastAutoBackup` contra o dia de hoje), e
+  continuam guardadas as 5 cópias mais recentes.
+- **Cópia fora da pasta do app em qualquer Android**: no Android 7–9 o backup
+  caía numa pasta privada do app, apagada na desinstalação. Agora ele vai para
+  `Download/TechGestor/backups` também nesses aparelhos, pedindo a permissão de
+  armazenamento uma única vez (`WRITE_EXTERNAL_STORAGE` e
+  `READ_EXTERNAL_STORAGE` com `maxSdkVersion="28"`, então o Android 10+ nem vê a
+  permissão). Se o usuário recusar, a gravação volta para a pasta do app e a tela
+  de Ajustes avisa que aquela cópia some na desinstalação.
+- **Aviso de onde a cópia fica**: Ajustes → Backup automático mostra se a pasta é
+  do celular (sobrevive à desinstalação) ou do app, e lembra que, depois de
+  reinstalar, as cópias antigas são recuperadas em "Importar backup".
+- **Ponte Android do backup**: `save()` e `list()` passaram a devolver
+  `durable` (se a cópia está fora da área privada do app); a ponte ganhou
+  `storageState()` e `askStorage()`, com `onRequestPermissionsResult`
+  respondendo ao JavaScript por `window.techGestorStorageResult`.
+
 ## Versão 2.4.0
 
 - **Despesas do mês**: nova tela em Início → Despesas (e em Relatórios →

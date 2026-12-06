@@ -28,9 +28,11 @@ import java.util.List;
  * Backups automáticos na memória do aparelho.
  *
  * Android 10+ grava em Download/TechGestor/backups pelo MediaStore, então o
- * arquivo aparece no gerenciador de arquivos e sobrevive à limpeza dos dados do
- * app. Android 7–9 não tem MediaStore.Downloads: grava na pasta de documentos
- * do próprio app.
+ * arquivo aparece no gerenciador de arquivos e fica no aparelho mesmo depois de
+ * desinstalar o app. Android 7–9 não tem MediaStore.Downloads: usa a mesma
+ * pasta pública Download por arquivo (precisa da permissão de armazenamento) e,
+ * sem a permissão, cai na pasta de documentos do próprio app — que a
+ * desinstalação apaga.
  *
  * Só mexe nos arquivos com o prefixo "techgestor-auto-" e mantém os KEEP mais
  * recentes, apagando os antigos a cada gravação.
@@ -55,9 +57,19 @@ final class BackupStore {
 
     /** Caminho mostrado ao usuário. */
     String folderLabel() {
-        if (modern()) return Environment.DIRECTORY_DOWNLOADS + "/" + SUBDIR;
+        if (modern() || publicDir() != null) {
+            return Environment.DIRECTORY_DOWNLOADS + "/" + SUBDIR;
+        }
         File dir = legacyDir();
         return dir == null ? "" : dir.getAbsolutePath();
+    }
+
+    /**
+     * true quando a cópia fica fora da área privada do app, ou seja, continua no
+     * celular depois de desinstalar o TechGestor.
+     */
+    boolean survives() {
+        return modern() || publicDir() != null;
     }
 
     /** Lista as cópias, da mais recente para a mais antiga. */
@@ -244,7 +256,22 @@ final class BackupStore {
 
     /* ---------------------- Android 7–9 (arquivos) ---------------------- */
 
+    /** Pasta Download pública do Android 7–9 (exige permissão de armazenamento). */
+    private File publicDir() {
+        if (modern()) return null;
+        try {
+            File base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            File dir = new File(base, SUBDIR);
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            return dir;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private File legacyDir() {
+        File pub = publicDir();
+        if (pub != null) return pub;
         File base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
         File dir = base == null ? new File(ctx.getFilesDir(), "backups") : new File(base, "backups");
         if (!dir.isDirectory() && !dir.mkdirs()) return null;

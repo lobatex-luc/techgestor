@@ -1,5 +1,6 @@
 package com.techgestor.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -73,6 +74,7 @@ public class MainActivity extends Activity {
 
     private static final String ORIGIN = "https://techgestor.local/";
     private static final int OPEN_BACKUP = 1;
+    private static final int ASK_STORAGE = 2;
     private WebView web;
     private int screenRequest;
     private boolean checkingBack;
@@ -554,6 +556,7 @@ public class MainActivity extends Activity {
                 res.put("dir", store.folderLabel());
                 res.put("files", store.list().length());
                 res.put("deleted", store.prune());
+                res.put("durable", store.survives());
             } catch (Exception e) {
                 putError(res, e.getMessage());
             }
@@ -566,6 +569,7 @@ public class MainActivity extends Activity {
             try {
                 res.put("ok", true);
                 res.put("dir", store.folderLabel());
+                res.put("durable", store.survives());
                 res.put("files", store.list());
             } catch (Exception e) {
                 putError(res, e.getMessage());
@@ -597,6 +601,46 @@ public class MainActivity extends Activity {
                 putError(res, e.getMessage());
             }
             return res.toString();
+        }
+
+        /** "ok" quando a cópia já vai para fora do app; "ask" quando falta a permissão. */
+        @JavascriptInterface
+        public String storageState() {
+            return storageGranted() ? "ok" : "ask";
+        }
+
+        /**
+         * Android 7–9: pede a permissão de armazenamento para gravar em Download.
+         * No Android 10+ o MediaStore não pede permissão e a resposta sai na hora.
+         */
+        @JavascriptInterface
+        public void askStorage() {
+            if (storageGranted()) {
+                notifyStorage(true);
+                return;
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        requestPermissions(new String[]{
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                Manifest.permission.READ_EXTERNAL_STORAGE}, ASK_STORAGE);
+                    } catch (Exception e) {
+                        notifyStorage(false);
+                    }
+                }
+            });
+        }
+
+        private boolean storageGranted() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return true;
+            try {
+                return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         private void putError(JSONObject res, String message) {
@@ -750,6 +794,30 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (Exception ignored) {
         }
+    }
+
+    /** Resposta da permissão de armazenamento pedida pela ponte do backup. */
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != ASK_STORAGE) return;
+        boolean granted = results != null && results.length > 0
+                && results[0] == PackageManager.PERMISSION_GRANTED;
+        notifyStorage(granted);
+    }
+
+    /** Avisa o JavaScript para regravar a cópia depois da permissão. */
+    private void notifyStorage(final boolean granted) {
+        final WebView target = web;
+        if (target == null) return;
+        target.post(new Runnable() {
+            @Override
+            public void run() {
+                target.evaluateJavascript(
+                        "window.techGestorStorageResult && window.techGestorStorageResult(" + granted + ")",
+                        null);
+            }
+        });
     }
 
     /** Voltar do Android: volta uma tela dentro do app antes de fechar. */

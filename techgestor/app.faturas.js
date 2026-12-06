@@ -472,11 +472,13 @@ function configView() {
     <div class="card">
       <div class="section-title"><h2>Backup automático no celular</h2></div>
       <div class="setting-row">
-        <div class="sr-main"><strong>Guardar cópias no aparelho</strong><span>Uma cópia a cada 6 horas de uso, mantendo as 5 últimas</span></div>
+        <div class="sr-main"><strong>Guardar cópias no aparelho</strong><span>Uma cópia por dia, mantendo as 5 últimas</span></div>
         <button class="switch ${autoOn ? 'on' : ''}" data-act="toggle-autobackup" aria-label="Ligar backup automático"${bridgeOn ? '' : ' disabled'}></button>
       </div>
       <p class="hint" style="margin-top:8px">${bridgeOn
-        ? `As cópias ficam em <strong>${esc(backupFolder())}</strong>, dentro da memória do aparelho, e as mais antigas são apagadas. Elas não saem do celular: para guardar uma cópia fora dele, use "Exportar backup" abaixo.`
+        ? `As cópias ficam em <strong>${esc(backupFolder())}</strong>, na memória do aparelho, e as mais antigas são apagadas. ${S.backupDurable === false
+          ? 'Neste aparelho a pasta pública não está liberada: a cópia fica na área do app e some se ele for desinstalado. Toque em "Salvar cópia agora" e permita o acesso aos arquivos.'
+          : 'A pasta é do celular, não do app: as cópias continuam lá mesmo se o TechGestor for desinstalado. Depois de reinstalar, use "Importar backup" e escolha a cópia mais recente.'} Elas não saem do celular: para guardar uma cópia fora dele, use "Exportar backup" abaixo.`
         : 'O backup automático existe só no aplicativo Android. Aqui no navegador, use "Exportar backup".'}</p>
       ${bridgeOn ? `<div class="stack" style="margin-top:10px">
         <button class="btn btn-primary" data-act="backup-now">${ico('arrowDown')} Salvar cópia agora</button>
@@ -488,7 +490,7 @@ function configView() {
             <button class="iconbtn sm" data-act="restore-backup" data-id="${esc(b.name)}" aria-label="Restaurar cópia de ${esc(fmtStamp(b.savedAt))}">${ico('back')}</button>
             <button class="iconbtn sm" data-act="del-backup" data-id="${esc(b.name)}" aria-label="Excluir cópia de ${esc(fmtStamp(b.savedAt))}">${ico('trash')}</button>
           </div>`).join('')}</div>`
-        : (bridgeOn ? `<p class="hint" style="margin-top:8px">${autoOn ? 'Nenhuma cópia guardada ainda neste aparelho.' : 'Backup automático desligado.'}</p>` : '')}
+        : (bridgeOn ? `<p class="hint" style="margin-top:8px">${autoOn ? 'Nenhuma cópia guardada ainda. A primeira sai sozinha quando o app abrir com dados.' : 'Backup automático desligado.'}</p>` : '')}
       <p class="hint" style="margin-top:8px">As senhas do cofre continuam cifradas nas cópias, com o seu PIN.</p>
     </div>
 

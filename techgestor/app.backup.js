@@ -1,11 +1,13 @@
 /* ---------------------- backup automático no celular ---------------------- */
-/* O app Android guarda uma cópia dos dados na memória do aparelho:
-   - Android 10+: Download/TechGestor/backups (aparece no gerenciador de arquivos);
-   - Android 7–9: pasta de documentos do próprio app.
+/* O app Android guarda uma cópia dos dados na memória do aparelho, uma vez por
+   dia:
+   - Android 10+: Download/TechGestor/backups (aparece no gerenciador de
+     arquivos e continua lá se o TechGestor for desinstalado);
+   - Android 7–9: a mesma pasta Download, com permissão de armazenamento; sem
+     ela, cai na pasta do próprio app (essa some na desinstalação).
    As cinco cópias mais recentes ficam guardadas; cada gravação apaga a mais
    antiga. Sem a ponte Android (navegador), só existe o backup manual. */
 
-const AUTO_BACKUP_EVERY_MS = 6 * 60 * 60 * 1000;
 const AUTO_BACKUP_DELAY_MS = 8000;
 
 function backupBridge() {
@@ -21,9 +23,16 @@ function backupHasData() {
     || DB.moves.length || DB.creds.length || DB.invoices.length);
 }
 
+function backupDay(ms) {
+  const d = new Date(Number(ms) || 0);
+  if (isNaN(d.getTime())) return '';
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+
+/* Uma cópia por dia: fica devendo enquanto nenhuma cópia foi feita hoje. */
 function autoBackupDue() {
   const last = Number(DB.settings.lastAutoBackup) || 0;
-  return !last || Date.now() - last >= AUTO_BACKUP_EVERY_MS;
+  return !last || backupDay(last) !== backupDay(Date.now());
 }
 
 function autoBackupName(d) {
@@ -68,11 +77,34 @@ function runAutoBackup(force) {
   }
   if (res && res.ok) {
     DB.settings.lastAutoBackup = Date.now();
+    S.backupDurable = res.durable !== false;
     persist();
     S.backups = null;
+    /* Android 7–9 sem permissão de armazenamento: a cópia caiu na pasta do
+       app, que a desinstalação apaga. Pede o acesso e regrava. */
+    if (res.durable === false) askBackupStorage();
   }
   return res || { ok: false, error: 'falha' };
 }
+
+let storageAsked = false;
+
+function askBackupStorage() {
+  const bridge = backupBridge();
+  if (!bridge || typeof bridge.askStorage !== 'function' || storageAsked) return;
+  storageAsked = true;
+  try {
+    bridge.askStorage();
+    toast('Permita o acesso aos arquivos para a cópia ficar fora do app.');
+  } catch (e) {}
+}
+
+/* O Android avisa aqui depois da resposta da permissão de armazenamento. */
+window.techGestorStorageResult = function (granted) {
+  if (!granted) return;
+  storageAsked = false;
+  runAutoBackup(true);
+};
 
 /* Exporta com ou sem senha. O backup cifrado pode sair do aparelho: sem a
    senha, nem o TechGestor consegue ler o conteúdo. */
@@ -129,6 +161,7 @@ function backupList() {
     const r = JSON.parse(bridge.list() || '{}');
     S.backups = r && r.ok && Array.isArray(r.files) ? r.files : [];
     if (r && r.ok && r.dir) S.backupDir = r.dir;
+    if (r && r.ok) S.backupDurable = r.durable !== false;
   } catch (e) {
     S.backups = [];
   }
