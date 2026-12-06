@@ -165,9 +165,15 @@ public class MainActivity extends Activity {
                 backupSelection = callback;
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 picker.addCategory(Intent.CATEGORY_OPENABLE);
-                picker.setType("*/*");
-                picker.putExtra(Intent.EXTRA_MIME_TYPES,
-                        new String[]{"application/json", "text/plain", "application/octet-stream"});
+                /* O accept do <input> escolhe o seletor: as fotos do chamado e o
+                   anexo de imagem pedem imagem; o backup pede arquivo de dados. */
+                if (isImageRequest(params)) {
+                    picker.setType("image/*");
+                } else {
+                    picker.setType("*/*");
+                    picker.putExtra(Intent.EXTRA_MIME_TYPES,
+                            new String[]{"application/json", "text/plain", "application/octet-stream"});
+                }
                 try {
                     startActivityForResult(picker, OPEN_BACKUP);
                 } catch (ActivityNotFoundException e) {
@@ -208,6 +214,16 @@ public class MainActivity extends Activity {
         Uri file = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (file != null && !ContentResolver.SCHEME_CONTENT.equals(file.getScheme())) file = null;
         finishBackupSelection(file);
+    }
+
+    /* "image/*" chega no acceptTypes quando o <input type="file"> pede imagem. */
+    private static boolean isImageRequest(WebChromeClient.FileChooserParams params) {
+        String[] types = params == null ? null : params.getAcceptTypes();
+        if (types == null) return false;
+        for (String type : types) {
+            if (type != null && type.toLowerCase().indexOf("image") >= 0) return true;
+        }
+        return false;
     }
 
     private void finishBackupSelection(Uri file) {
