@@ -1,5 +1,20 @@
 # Correções aplicadas
 
+## Versão 2.3.3
+
+- **Barra inferior em uma linha só**: as seis abas (Início, Chamados, Clientes,
+  Estoque, Senhas e Faturas) agora cabem lado a lado. Antes a última caía para
+  uma segunda linha e a barra ficava alta e desalinhada.
+- **Aba ativa bem marcada**: o ícone da aba atual fica dentro de um bloco
+  destacado com contorno suave, o nome fica em negrito e a cor de destaque
+  ganhou mais contraste no tema escuro.
+- **Barra com fundo translúcido e leve desfoque**, sombra mais suave e respeito
+  à área segura do aparelho (entalhe e barra de gestos).
+- **Telas estreitas**: abaixo de 360 px os ícones e os nomes diminuem para nada
+  ser cortado; nomes longos terminam em reticências em vez de estourar a linha.
+- **Rótulos que não quebram**: cada aba tem largura igual e o texto fica em uma
+  linha só, mantendo os seis atalhos sempre visíveis.
+
 ## Versão 2.3.2
 
 - **Gráfico nos relatórios**: os relatórios agora mostram um gráfico de barras dos últimos 6 meses (produzido, faturado e recebido).
