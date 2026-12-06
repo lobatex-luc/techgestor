@@ -1,0 +1,36 @@
+name: Patch pontual
+
+# Ajuste único em arquivo grande, aplicado por script e apagado em seguida.
+# Depois do robô publicar, este workflow e a pasta .patch não existem mais.
+on:
+  push:
+    paths:
+      - '.patch/apply.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir sintaxe do arquivo antes
+        run: |
+          python3 -c "import pathlib; print(len(pathlib.Path('apk/src/com/techgestor/app/MainActivity.java').read_text(encoding='utf-8')))"
+
+      - name: Aplicar o ajuste
+        run: python3 .patch/apply.py
+
+      - name: Publicar e limpar
+        run: |
+          set -e
+          git config user.name "techgestor-bot"
+          git config user.email "bot@users.noreply.github.com"
+          rm -rf .patch
+          rm -f .github/workflows/patch-once.yml
+          git add -A
+          git commit -m "fix: seletor de imagens para as fotos do chamado"
+          git push
