@@ -1,0 +1,350 @@
+diff --git a/CORRECOES.md b/CORRECOES.md
+index e821290..5d50ded 100644
+--- a/CORRECOES.md
++++ b/CORRECOES.md
+@@ -1,5 +1,26 @@
+ # Correções aplicadas
+ 
++## Versão 2.4.1
++
++- **Backup automático diário**: a cópia deixou de sair a cada 6 horas de uso e
++  passou a sair uma vez por dia — a primeira vez que o app é aberto no dia. A
++  comparação é por data (`DB.settings.lastAutoBackup` contra o dia de hoje), e
++  continuam guardadas as 5 cópias mais recentes.
++- **Cópia fora da pasta do app em qualquer Android**: no Android 7–9 o backup
++  caía numa pasta privada do app, apagada na desinstalação. Agora ele vai para
++  `Download/TechGestor/backups` também nesses aparelhos, pedindo a permissão de
++  armazenamento uma única vez (`WRITE_EXTERNAL_STORAGE` e
++  `READ_EXTERNAL_STORAGE` com `maxSdkVersion="28"`, então o Android 10+ nem vê a
++  permissão). Se o usuário recusar, a gravação volta para a pasta do app e a tela
++  de Ajustes avisa que aquela cópia some na desinstalação.
++- **Aviso de onde a cópia fica**: Ajustes → Backup automático mostra se a pasta é
++  do celular (sobrevive à desinstalação) ou do app, e lembra que, depois de
++  reinstalar, as cópias antigas são recuperadas em "Importar backup".
++- **Ponte Android do backup**: `save()` e `list()` passaram a devolver
++  `durable` (se a cópia está fora da área privada do app); a ponte ganhou
++  `storageState()` e `askStorage()`, com `onRequestPermissionsResult`
++  respondendo ao JavaScript por `window.techGestorStorageResult`.
++
+ ## Versão 2.4.0
+ 
+ - **Despesas do mês**: nova tela em Início → Despesas (e em Relatórios →
+diff --git a/apk/AndroidManifest.xml b/apk/AndroidManifest.xml
+index 9d16ade..93af300 100644
+--- a/apk/AndroidManifest.xml
++++ b/apk/AndroidManifest.xml
+@@ -4,6 +4,14 @@
+ 
+     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+ 
++    <!-- Só Android 7–9: gravar a cópia em Download, fora da pasta do app, para
++         ela continuar no celular mesmo se o TechGestor for desinstalado.
++         No Android 10+ o MediaStore.Downloads não pede permissão. -->
++    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
++        android:maxSdkVersion="28" />
++    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
++        android:maxSdkVersion="28" />
++
+     <!-- Sem INTERNET: todo o conteúdo vem dos assets locais. Nada sai do aparelho. -->
+     <application
+         android:label="TechGestor"
+diff --git a/apk/src/com/techgestor/app/BackupStore.java b/apk/src/com/techgestor/app/BackupStore.java
+index de7d799..89a661c 100644
+--- a/apk/src/com/techgestor/app/BackupStore.java
++++ b/apk/src/com/techgestor/app/BackupStore.java
+@@ -28,9 +28,11 @@ import java.util.List;
+  * Backups automáticos na memória do aparelho.
+  *
+  * Android 10+ grava em Download/TechGestor/backups pelo MediaStore, então o
+- * arquivo aparece no gerenciador de arquivos e sobrevive à limpeza dos dados do
+- * app. Android 7–9 não tem MediaStore.Downloads: grava na pasta de documentos
+- * do próprio app.
++ * arquivo aparece no gerenciador de arquivos e fica no aparelho mesmo depois de
++ * desinstalar o app. Android 7–9 não tem MediaStore.Downloads: usa a mesma
++ * pasta pública Download por arquivo (precisa da permissão de armazenamento) e,
++ * sem a permissão, cai na pasta de documentos do próprio app — que a
++ * desinstalação apaga.
+  *
+  * Só mexe nos arquivos com o prefixo "techgestor-auto-" e mantém os KEEP mais
+  * recentes, apagando os antigos a cada gravação.
+@@ -55,11 +57,21 @@ final class BackupStore {
+ 
+     /** Caminho mostrado ao usuário. */
+     String folderLabel() {
+-        if (modern()) return Environment.DIRECTORY_DOWNLOADS + "/" + SUBDIR;
++        if (modern() || publicDir() != null) {
++            return Environment.DIRECTORY_DOWNLOADS + "/" + SUBDIR;
++        }
+         File dir = legacyDir();
+         return dir == null ? "" : dir.getAbsolutePath();
+     }
+ 
++    /**
++     * true quando a cópia fica fora da área privada do app, ou seja, continua no
++     * celular depois de desinstalar o TechGestor.
++     */
++    boolean survives() {
++        return modern() || publicDir() != null;
++    }
++
+     /** Lista as cópias, da mais recente para a mais antiga. */
+     JSONArray list() {
+         JSONArray out = new JSONArray();
+@@ -244,7 +256,22 @@ final class BackupStore {
+ 
+     /* ---------------------- Android 7–9 (arquivos) ---------------------- */
+ 
++    /** Pasta Download pública do Android 7–9 (exige permissão de armazenamento). */
++    private File publicDir() {
++        if (modern()) return null;
++        try {
++            File base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
++            File dir = new File(base, SUBDIR);
++            if (!dir.isDirectory() && !dir.mkdirs()) return null;
++            return dir;
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
+     private File legacyDir() {
++        File pub = publicDir();
++        if (pub != null) return pub;
+         File base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+         File dir = base == null ? new File(ctx.getFilesDir(), "backups") : new File(base, "backups");
+         if (!dir.isDirectory() && !dir.mkdirs()) return null;
+diff --git a/apk/src/com/techgestor/app/MainActivity.java b/apk/src/com/techgestor/app/MainActivity.java
+index aaf11e0..e5cdc42 100644
+--- a/apk/src/com/techgestor/app/MainActivity.java
++++ b/apk/src/com/techgestor/app/MainActivity.java
+@@ -1,5 +1,6 @@
+ package com.techgestor.app;
+ 
++import android.Manifest;
+ import android.app.Activity;
+ import android.app.AlertDialog;
+ import android.content.ActivityNotFoundException;
+@@ -73,6 +74,7 @@ public class MainActivity extends Activity {
+ 
+     private static final String ORIGIN = "https://techgestor.local/";
+     private static final int OPEN_BACKUP = 1;
++    private static final int ASK_STORAGE = 2;
+     private WebView web;
+     private int screenRequest;
+     private boolean checkingBack;
+@@ -554,6 +556,7 @@ public class MainActivity extends Activity {
+                 res.put("dir", store.folderLabel());
+                 res.put("files", store.list().length());
+                 res.put("deleted", store.prune());
++                res.put("durable", store.survives());
+             } catch (Exception e) {
+                 putError(res, e.getMessage());
+             }
+@@ -566,6 +569,7 @@ public class MainActivity extends Activity {
+             try {
+                 res.put("ok", true);
+                 res.put("dir", store.folderLabel());
++                res.put("durable", store.survives());
+                 res.put("files", store.list());
+             } catch (Exception e) {
+                 putError(res, e.getMessage());
+@@ -599,6 +603,46 @@ public class MainActivity extends Activity {
+             return res.toString();
+         }
+ 
++        /** "ok" quando a cópia já vai para fora do app; "ask" quando falta a permissão. */
++        @JavascriptInterface
++        public String storageState() {
++            return storageGranted() ? "ok" : "ask";
++        }
++
++        /**
++         * Android 7–9: pede a permissão de armazenamento para gravar em Download.
++         * No Android 10+ o MediaStore não pede permissão e a resposta sai na hora.
++         */
++        @JavascriptInterface
++        public void askStorage() {
++            if (storageGranted()) {
++                notifyStorage(true);
++                return;
++            }
++            runOnUiThread(new Runnable() {
++                @Override
++                public void run() {
++                    try {
++                        requestPermissions(new String[]{
++                                Manifest.permission.WRITE_EXTERNAL_STORAGE,
++                                Manifest.permission.READ_EXTERNAL_STORAGE}, ASK_STORAGE);
++                    } catch (Exception e) {
++                        notifyStorage(false);
++                    }
++                }
++            });
++        }
++
++        private boolean storageGranted() {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return true;
++            try {
++                return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
++                        == PackageManager.PERMISSION_GRANTED;
++            } catch (Exception e) {
++                return false;
++            }
++        }
++
+         private void putError(JSONObject res, String message) {
+             try {
+                 res.put("ok", false);
+@@ -752,6 +796,30 @@ public class MainActivity extends Activity {
+         }
+     }
+ 
++    /** Resposta da permissão de armazenamento pedida pela ponte do backup. */
++    @Override
++    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
++        super.onRequestPermissionsResult(requestCode, permissions, results);
++        if (requestCode != ASK_STORAGE) return;
++        boolean granted = results != null && results.length > 0
++                && results[0] == PackageManager.PERMISSION_GRANTED;
++        notifyStorage(granted);
++    }
++
++    /** Avisa o JavaScript para regravar a cópia depois da permissão. */
++    private void notifyStorage(final boolean granted) {
++        final WebView target = web;
++        if (target == null) return;
++        target.post(new Runnable() {
++            @Override
++            public void run() {
++                target.evaluateJavascript(
++                        "window.techGestorStorageResult && window.techGestorStorageResult(" + granted + ")",
++                        null);
++            }
++        });
++    }
++
+     /** Voltar do Android: volta uma tela dentro do app antes de fechar. */
+     @Override
+     public void onBackPressed() {
+diff --git a/techgestor/app.backup.js b/techgestor/app.backup.js
+index deaf5c1..64f1eaf 100644
+--- a/techgestor/app.backup.js
++++ b/techgestor/app.backup.js
+@@ -1,11 +1,13 @@
+ /* ---------------------- backup automático no celular ---------------------- */
+-/* O app Android guarda uma cópia dos dados na memória do aparelho:
+-   - Android 10+: Download/TechGestor/backups (aparece no gerenciador de arquivos);
+-   - Android 7–9: pasta de documentos do próprio app.
++/* O app Android guarda uma cópia dos dados na memória do aparelho, uma vez por
++   dia:
++   - Android 10+: Download/TechGestor/backups (aparece no gerenciador de
++     arquivos e continua lá se o TechGestor for desinstalado);
++   - Android 7–9: a mesma pasta Download, com permissão de armazenamento; sem
++     ela, cai na pasta do próprio app (essa some na desinstalação).
+    As cinco cópias mais recentes ficam guardadas; cada gravação apaga a mais
+    antiga. Sem a ponte Android (navegador), só existe o backup manual. */
+ 
+-const AUTO_BACKUP_EVERY_MS = 6 * 60 * 60 * 1000;
+ const AUTO_BACKUP_DELAY_MS = 8000;
+ 
+ function backupBridge() {
+@@ -21,9 +23,16 @@ function backupHasData() {
+     || DB.moves.length || DB.creds.length || DB.invoices.length);
+ }
+ 
++function backupDay(ms) {
++  const d = new Date(Number(ms) || 0);
++  if (isNaN(d.getTime())) return '';
++  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
++}
++
++/* Uma cópia por dia: fica devendo enquanto nenhuma cópia foi feita hoje. */
+ function autoBackupDue() {
+   const last = Number(DB.settings.lastAutoBackup) || 0;
+-  return !last || Date.now() - last >= AUTO_BACKUP_EVERY_MS;
++  return !last || backupDay(last) !== backupDay(Date.now());
+ }
+ 
+ function autoBackupName(d) {
+@@ -68,12 +77,35 @@ function runAutoBackup(force) {
+   }
+   if (res && res.ok) {
+     DB.settings.lastAutoBackup = Date.now();
++    S.backupDurable = res.durable !== false;
+     persist();
+     S.backups = null;
++    /* Android 7–9 sem permissão de armazenamento: a cópia caiu na pasta do
++       app, que a desinstalação apaga. Pede o acesso e regrava. */
++    if (res.durable === false) askBackupStorage();
+   }
+   return res || { ok: false, error: 'falha' };
+ }
+ 
++let storageAsked = false;
++
++function askBackupStorage() {
++  const bridge = backupBridge();
++  if (!bridge || typeof bridge.askStorage !== 'function' || storageAsked) return;
++  storageAsked = true;
++  try {
++    bridge.askStorage();
++    toast('Permita o acesso aos arquivos para a cópia ficar fora do app.');
++  } catch (e) {}
++}
++
++/* O Android avisa aqui depois da resposta da permissão de armazenamento. */
++window.techGestorStorageResult = function (granted) {
++  if (!granted) return;
++  storageAsked = false;
++  runAutoBackup(true);
++};
++
+ /* Exporta com ou sem senha. O backup cifrado pode sair do aparelho: sem a
+    senha, nem o TechGestor consegue ler o conteúdo. */
+ async function exportBackupWithPassword(password) {
+@@ -129,6 +161,7 @@ function backupList() {
+     const r = JSON.parse(bridge.list() || '{}');
+     S.backups = r && r.ok && Array.isArray(r.files) ? r.files : [];
+     if (r && r.ok && r.dir) S.backupDir = r.dir;
++    if (r && r.ok) S.backupDurable = r.durable !== false;
+   } catch (e) {
+     S.backups = [];
+   }
+diff --git a/techgestor/app.faturas.js b/techgestor/app.faturas.js
+index b50b3d6..6feb2d9 100644
+--- a/techgestor/app.faturas.js
++++ b/techgestor/app.faturas.js
+@@ -472,11 +472,13 @@ function configView() {
+     <div class="card">
+       <div class="section-title"><h2>Backup automático no celular</h2></div>
+       <div class="setting-row">
+-        <div class="sr-main"><strong>Guardar cópias no aparelho</strong><span>Uma cópia a cada 6 horas de uso, mantendo as 5 últimas</span></div>
++        <div class="sr-main"><strong>Guardar cópias no aparelho</strong><span>Uma cópia por dia, mantendo as 5 últimas</span></div>
+         <button class="switch ${autoOn ? 'on' : ''}" data-act="toggle-autobackup" aria-label="Ligar backup automático"${bridgeOn ? '' : ' disabled'}></button>
+       </div>
+       <p class="hint" style="margin-top:8px">${bridgeOn
+-        ? `As cópias ficam em <strong>${esc(backupFolder())}</strong>, dentro da memória do aparelho, e as mais antigas são apagadas. Elas não saem do celular: para guardar uma cópia fora dele, use "Exportar backup" abaixo.`
++        ? `As cópias ficam em <strong>${esc(backupFolder())}</strong>, na memória do aparelho, e as mais antigas são apagadas. ${S.backupDurable === false
++          ? 'Neste aparelho a pasta pública não está liberada: a cópia fica na área do app e some se ele for desinstalado. Toque em "Salvar cópia agora" e permita o acesso aos arquivos.'
++          : 'A pasta é do celular, não do app: as cópias continuam lá mesmo se o TechGestor for desinstalado. Depois de reinstalar, use "Importar backup" e escolha a cópia mais recente.'} Elas não saem do celular: para guardar uma cópia fora dele, use "Exportar backup" abaixo.`
+         : 'O backup automático existe só no aplicativo Android. Aqui no navegador, use "Exportar backup".'}</p>
+       ${bridgeOn ? `<div class="stack" style="margin-top:10px">
+         <button class="btn btn-primary" data-act="backup-now">${ico('arrowDown')} Salvar cópia agora</button>
+@@ -488,7 +490,7 @@ function configView() {
+             <button class="iconbtn sm" data-act="restore-backup" data-id="${esc(b.name)}" aria-label="Restaurar cópia de ${esc(fmtStamp(b.savedAt))}">${ico('back')}</button>
+             <button class="iconbtn sm" data-act="del-backup" data-id="${esc(b.name)}" aria-label="Excluir cópia de ${esc(fmtStamp(b.savedAt))}">${ico('trash')}</button>
+           </div>`).join('')}</div>`
+-        : (bridgeOn ? `<p class="hint" style="margin-top:8px">${autoOn ? 'Nenhuma cópia guardada ainda neste aparelho.' : 'Backup automático desligado.'}</p>` : '')}
++        : (bridgeOn ? `<p class="hint" style="margin-top:8px">${autoOn ? 'Nenhuma cópia guardada ainda. A primeira sai sozinha quando o app abrir com dados.' : 'Backup automático desligado.'}</p>` : '')}
+       <p class="hint" style="margin-top:8px">As senhas do cofre continuam cifradas nas cópias, com o seu PIN.</p>
+     </div>
+ 
+diff --git a/techgestor/version.js b/techgestor/version.js
+index e1d1f3c..380535e 100644
+--- a/techgestor/version.js
++++ b/techgestor/version.js
+@@ -1,3 +1,3 @@
+ /* Fonte única da versão exibida no app. O build confere este valor contra
+    o arquivo VERSION (apk/build-apk.sh e o workflow falham se divergirem). */
+-const APP_VERSION = '2.4.0';
++const APP_VERSION = '2.4.1';
