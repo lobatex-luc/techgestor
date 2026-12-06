@@ -273,6 +273,31 @@ function receiptPdf(inv) {
     }
   }
 
+  /* assinatura do cliente: só entra quando ainda corresponde ao conteúdo */
+  if (typeof sigValida === 'function' && sigValida(inv)) {
+    ensure(185);
+    space(18);
+    rule(0.88);
+    space(6);
+    const boxW = 250;
+    const boxH = 74;
+    const top = y - 4;
+    ops.push('0.15 G 1.1 w 1 J 1 j');
+    inv.signature.strokes.forEach(stroke => {
+      if (!stroke || stroke.length < 2) return;
+      const pontos = stroke.map((p, i) =>
+        (PDF_M + p[0] * boxW).toFixed(2) + ' ' + (top - p[1] * boxH).toFixed(2) + (i ? ' l' : ' m'));
+      ops.push(pontos.join(' ') + ' S');
+    });
+    y = top - boxH - 2;
+    rule(0.85);
+    space(13);
+    const assin = inv.signature;
+    paragraph('Assinatura de ' + (c ? c.name : 'cliente') + '  ·  ' + fmtDateTime(assin.at)
+      + (assin.code ? '  ·  código ' + assin.code : ''), R - PDF_M, 8.5, false, 0.45, 12);
+    space(8);
+  }
+
   /* rodapé */
   ensure(56);
   space(20);

@@ -1,5 +1,28 @@
 # Correções aplicadas
 
+## Versão 2.4.2
+
+- **Assinatura do cliente no comprovante (opcional)**: cartão novo na tela do
+  comprovante com o botão "Cliente assinou agora". Quem assina usa o dedo na
+  tela (canvas com pointer events, sem biblioteca). Se o cliente não estiver
+  presente, é só sair: o comprovante continua sem assinatura e nada muda.
+- **Registro de assinatura**: junto com os traços, o app guarda `snapshot` (o
+  retrato do que foi assinado: número, mês, cliente, serviços, peças, horas e
+  valores) e um `code` de 8 dígitos calculado a partir dele. O código aparece na
+  tela e no PDF, ao lado da data e hora da assinatura.
+- **Alterou o serviço, a assinatura cai**: se valor, serviço, peça, cliente ou
+  número mudarem depois da assinatura, o retrato não bate mais. A assinatura
+  some da tela e do PDF e o comprovante avisa que é preciso assinar de novo —
+  só uma nova assinatura volta a valer. Recebimento, vencimento e data de envio
+  não invalidam: receber não altera o serviço assinado.
+- **Assinatura no PDF**: quando vale, o comprovante impresso mostra o traço
+  desenhado em vetor (sem imagem embutida, arquivo leve), a linha de assinatura
+  e a legenda com nome, data/hora e código.
+- **Arquivo novo `techgestor/app.assinatura.js`**: a captura, o registro e a
+  checagem ficam fora dos arquivos existentes; `app.faturas.js` só acrescenta o
+  cartão e `app.pdf.js` só desenha o bloco da assinatura.
+
+
 ## Versão 2.4.1
 
 - **Backup automático diário**: a cópia deixou de sair a cada 6 horas de uso e

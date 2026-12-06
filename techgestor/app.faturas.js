@@ -259,6 +259,7 @@ function invoiceView(id) {
   const content = `
     ${invoiceDoc(c, inv.month, data, inv.number, ps, inv)}
     ${paymentsCard(inv)}
+    ${typeof sigCard === 'function' ? sigCard(inv) : ''}
     <div class="card">
       <div class="kv"><span>Status</span><strong>${statusBadge(ps)}</strong></div>
       <div class="kv"><span>Vencimento</span><strong>${invoiceOverdue(inv) ? '<span class="badge danger">Vencido em ' + fmtDate(invoiceDueDate(inv)) + '</span>' : fmtDate(invoiceDueDate(inv))}</strong></div>
