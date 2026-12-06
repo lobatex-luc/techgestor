@@ -1,5 +1,15 @@
 # Correções aplicadas
 
+## Versão 2.3.5
+
+- **Ícones da barra realmente maiores**: a versão anterior aumentava a caixa do
+  ícone, mas o espaçamento interno era descontado dela, então o desenho ficava
+  com ~11 px. Agora o desenho tem 28 px de verdade (26 px em telas até 374 px e
+  24 px abaixo de 340 px) — mais que o dobro do tamanho percebido antes.
+- **Altura da barra e dos atalhos ajustadas**: a barra cresceu para caber os
+  ícones maiores (`--nav-h` passou de 78 para 86 px), e o botão flutuante e o
+  espaço no fim das telas acompanham, sem nada ficar escondido atrás dela.
+
 ## Versão 2.3.4
 
 - **Ícones maiores na barra inferior**: os ícones voltaram a ficar maiores

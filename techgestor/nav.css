@@ -55,10 +55,11 @@
   transition: color 0.2s ease, transform 0.16s ease;
 }
 .nav button .ico {
-  width: 25px;
-  height: 25px;
+  width: 28px;
+  height: 28px;
   padding: 7px;
-  border-radius: 13px;
+  box-sizing: content-box;
+  border-radius: 14px;
   transition: background 0.22s ease, transform 0.22s cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 .nav button span {
@@ -85,11 +86,11 @@
 @media (max-width: 374px) {
   .nav { gap: 0; padding-left: 3px; padding-right: 3px; }
   .nav button { font-size: 10px; padding-left: 0; padding-right: 0; }
-  .nav button .ico { width: 24px; height: 24px; padding: 6px; border-radius: 12px; }
+  .nav button .ico { width: 26px; height: 26px; padding: 6px; border-radius: 13px; }
 }
 @media (max-width: 339px) {
   .nav button { font-size: 9.5px; }
-  .nav button .ico { width: 23px; height: 23px; }
+  .nav button .ico { width: 24px; height: 24px; }
 }
 
 @keyframes navPop {
