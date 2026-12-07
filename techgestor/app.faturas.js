@@ -234,6 +234,7 @@ function invoicePreviewView(clientId, mk) {
       ${open ? '<p class="hint">Atualizar e enviar inclui os lançamentos novos do mês e usa os valores atuais.</p>' : ''}
     </div>
     ${paymentsCard(inv)}
+    ${typeof sigCard === 'function' ? sigCard(inv) : ''}
     <div class="stack">
       <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} ${shareLabel}</button>
       ${canSend ? '' : '<p class="hint center">Não há horas ou peças neste mês para enviar.</p>'}
@@ -443,12 +444,12 @@ function configView() {
     </div>
 
     <div class="card">
-    <div class="card">
       <div class="section-title"><h2>Relatórios</h2></div>
       <p class="hint" style="margin-top:6px">Produção, recebimentos, custo de peças e margem do mês, com exportação em CSV.</p>
       <button class="btn btn-soft" style="margin-top:10px" data-act="open-reports">${ico('wallet')} Abrir relatórios</button>
     </div>
 
+    <div class="card">
       <div class="section-title"><h2>Segurança do cofre</h2></div>
       <div class="setting-row">
         <div class="sr-main"><strong>${encrypted ? 'Cofre cifrado' : (st.pin ? 'Cofre sem criptografia' : 'Cofre desativado')}</strong><span>${securityState}</span></div>
@@ -472,6 +473,7 @@ function configView() {
 
     <div class="card">
       <div class="section-title"><h2>Backup automático no celular</h2></div>
+      ${bridgeOn ? `<div class="alert warn">${ico('alert')}<div><strong>As cópias do aparelho não são cifradas</strong><span>Elas contêm CPF/CNPJ, endereços e valores dos seus clientes, e ficam em ${esc(backupFolder())}. Qualquer app com acesso aos arquivos do celular consegue ler. Para uma cópia protegida, use "Exportar backup protegido" abaixo.</span></div></div>` : ''}
       <div class="setting-row">
         <div class="sr-main"><strong>Guardar cópias no aparelho</strong><span>Uma cópia por dia, mantendo as 5 últimas</span></div>
         <button class="switch ${autoOn ? 'on' : ''}" data-act="toggle-autobackup" aria-label="Ligar backup automático"${bridgeOn ? '' : ' disabled'}></button>
