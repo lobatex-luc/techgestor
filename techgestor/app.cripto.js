@@ -4,7 +4,12 @@
    oferece crypto.subtle, o que é o caso do Android 7+ atualizado).
    ============================================================ */
 
-const VAULT_ITER = 150000;
+/* 600 mil iterações (referência OWASP 2023). O número fica gravado no
+   próprio cofre (`meta.iter`), então cofres criados antes da 2.5.0
+   continuam abrindo com as iterações antigas — só os novos usam este
+   valor. O PIN de 4 dígitos continua sendo o limite real da proteção:
+   o número de iterações encarece o ataque offline, não o substitui. */
+const VAULT_ITER = 600000;
 const VAULT_TOKEN = 'techgestor-cofre-v1';
 
 function cryptoAvailable() {
@@ -91,8 +96,9 @@ async function openVault(pin, meta) {
 
 /* ---------------------- backup cifrado ---------------------- */
 /* O arquivo exportado pode ser cifrado com uma senha independente do PIN.
-   Sem a senha, o conteúdo não é legível nem pelo TechGestor. */
-const BACKUP_ITER = 150000;
+   Sem a senha, o conteúdo não é legível nem pelo TechGestor. As iterações
+   usadas vão gravadas no arquivo, então backups antigos continuam abrindo. */
+const BACKUP_ITER = 600000;
 
 function isEncryptedBackup(obj) {
   return !!obj && typeof obj === 'object' && Number(obj.enc) >= 1

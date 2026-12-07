@@ -1,7 +1,7 @@
 /* Testes do armazenamento de fotos (v2.5.0).
-   A imagem saiu do JSON do banco e foi para o IndexedDB; o banco guarda so
+   A imagem saiu do JSON do banco e foi para o IndexedDB; o banco guarda só
    a ficha (id, chamado, data, tamanho). Roda sem navegador, com um
-   IndexedDB de mentira em memoria.
+   IndexedDB de mentira em memória.
    Uso: node tests/photos.test.js */
 
 'use strict';
@@ -11,7 +11,7 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-/* ---------- IndexedDB falso, so com o que o app usa ---------- */
+/* ---------- IndexedDB falso, só com o que o app usa ---------- */
 function fakeIndexedDB() {
   const stores = {};
 
@@ -63,7 +63,7 @@ function fakeIndexedDB() {
   };
 }
 
-/* ---------- ambiente minimo para carregar app.extras.js ---------- */
+/* ---------- ambiente mínimo para carregar app.extras.js ---------- */
 function loadExtras(options) {
   const opts = options || {};
   const idb = fakeIndexedDB();
@@ -138,13 +138,14 @@ function loadExtras(options) {
 
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms || 60)); }
 
+let passed = 0;
 const tests = [];
 function test(name, fn) {
   tests.push({ name, fn });
 }
 
 /* 1. Ficha nova (sem imagem) sobrevive ao normalize do extras. */
-test('ficha de foto sem imagem e preservada e o orfao e descartado', () => {
+test('ficha de foto sem imagem é preservada e o órfão é descartado', () => {
   const { ctx } = loadExtras({
     photos: () => [
       { id: 'p1', callId: 'call1', at: '2026-12-01T10:00:00.000Z', size: 1234 },
@@ -154,11 +155,11 @@ test('ficha de foto sem imagem e preservada e o orfao e descartado', () => {
   const ids = Array.from(ctx.DB.settings.photos.map(p => p.id));
   assert.deepStrictEqual(ids, ['p1']);
   assert.strictEqual(ctx.DB.settings.photos[0].size, 1234);
-  assert.strictEqual(ctx.DB.settings.photos[0].data, undefined, 'a imagem nao pode voltar para o banco');
+  assert.strictEqual(ctx.DB.settings.photos[0].data, undefined, 'a imagem não pode voltar para o banco');
 });
 
-/* 2. Foto antiga (com data:) e migrada para o IndexedDB e sai do banco. */
-test('foto antiga migra para o IndexedDB e o banco fica so com a ficha', async () => {
+/* 2. Foto antiga (com data:) é migrada para o IndexedDB e sai do banco. */
+test('foto antiga migra para o IndexedDB e o banco fica só com a ficha', async () => {
   const legacy = 'data:image/jpeg;base64,AAAA';
   const { ctx, idb } = loadExtras({
     photos: () => [{ id: 'p1', callId: 'call1', at: '2026-12-01T10:00:00.000Z', data: legacy }]
@@ -168,10 +169,10 @@ test('foto antiga migra para o IndexedDB e o banco fica so com a ficha', async (
   assert.strictEqual(photo.data, undefined, 'imagem removida do banco');
   assert.strictEqual(photo.size, legacy.length, 'tamanho vira metadado');
   assert.strictEqual(idb.stores.photos.get('p1').data, legacy, 'imagem guardada no IndexedDB');
-  assert.strictEqual(ctx.xPhotoSrc(photo), legacy, 'a tela le a imagem da memoria');
+  assert.strictEqual(ctx.xPhotoSrc(photo), legacy, 'a tela lê a imagem da memória');
 });
 
-/* 3. Sem IndexedDB, nada e perdido: a foto continua no banco. */
+/* 3. Sem IndexedDB, nada é perdido: a foto continua no banco. */
 test('sem IndexedDB a foto antiga continua no banco, sem perder nada', async () => {
   const legacy = 'data:image/jpeg;base64,BBBB';
   const { ctx } = loadExtras({
@@ -197,8 +198,8 @@ test('excluir foto apaga a ficha e o arquivo', async () => {
   assert.strictEqual(idb.stores.photos.has('p1'), false, 'imagem removida do IndexedDB');
 });
 
-/* 5. O banco salvo nao carrega mais base64 de imagem. */
-test('o JSON do banco nao tem mais imagem embutida', async () => {
+/* 5. O banco salvo não carrega mais base64 de imagem. */
+test('o JSON do banco não tem mais imagem embutida', async () => {
   const legacy = 'data:image/jpeg;base64,' + 'A'.repeat(5000);
   const { ctx } = loadExtras({
     photos: () => [{ id: 'p1', callId: 'call1', at: '2026-12-01T10:00:00.000Z', data: legacy }]

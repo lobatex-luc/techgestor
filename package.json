@@ -1,0 +1,16 @@
+{
+  "name": "techgestor",
+  "version": "2.5.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "App para técnico de informática autônomo: clientes, horas, estoque, chamados, cofre de senhas e comprovantes. HTML/CSS/JS puro + casca Android (WebView).",
+  "scripts": {
+    "test": "node tests/finance.test.js && node tests/calls.test.js && node tests/photos.test.js",
+    "check": "for f in techgestor/*.js tests/*.js; do node --check \"$f\" || exit 1; done && echo \"sintaxe ok\"",
+    "serve": "python3 -m http.server 8080 --directory techgestor"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED"
+}
