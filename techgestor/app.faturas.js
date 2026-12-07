@@ -234,7 +234,6 @@ function invoicePreviewView(clientId, mk) {
       ${open ? '<p class="hint">Atualizar e enviar inclui os lançamentos novos do mês e usa os valores atuais.</p>' : ''}
     </div>
     ${paymentsCard(inv)}
-    ${typeof sigCard === 'function' ? sigCard(inv) : ''}
     <div class="stack">
       <button class="btn btn-primary btn-lg" data-act="send-invoice" data-id="${c.id}" data-month="${mk}" ${canSend ? '' : 'disabled'}>${ico('mail')} ${shareLabel}</button>
       ${canSend ? '' : '<p class="hint center">Não há horas ou peças neste mês para enviar.</p>'}
