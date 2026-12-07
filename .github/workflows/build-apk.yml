@@ -59,6 +59,7 @@ jobs:
         run: |
           node tests/finance.test.js
           node tests/calls.test.js
+          node tests/photos.test.js
 
       - name: Conferir keystore de release
         run: |
@@ -113,14 +114,4 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: TechGestor-${{ steps.version.outputs.name }}.apk
           fail_on_unmatched_files: true
-          generate_release_notes: true
-          body: |
-            Baixe o `TechGestor-${{ steps.version.outputs.name }}.apk` em Assets.
-            O APK oficial é assinado com a chave de release do TechGestor e pode ser instalado
-            sobre a versão anterior com a mesma assinatura, preservando os dados do aparelho.
-
-            Nesta versão: chamados com situação, equipamento e histórico; orçamento com
-            aprovação e PDF; peças usadas com baixa no estoque e devolução fora da cobrança;
-            vencimento com aviso de atraso; relatórios do mês com exportação em CSV; backup
-            exportado com senha; e desbloqueio do cofre por biometria no Android 9+, mantendo
-            o PIN como reserva. Tudo continua funcionando sem internet.
+          body: Teste

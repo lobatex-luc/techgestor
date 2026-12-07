@@ -1,4 +1,15 @@
 /* ---------------------- relatórios ---------------------- */
+/* Despesas do mês cadastradas em Despesas. Ficam fora do comprovante do
+   cliente, mas entram no relatório e no CSV para o lucro ficar correto. */
+function reportExpenses(mk) {
+  const list = Array.isArray(DB.settings.expenses) ? DB.settings.expenses : [];
+  return round2(sum(list.filter(e => String(e.date || '').slice(0, 7) === mk), e => num(e.amount)));
+}
+function reportSigned(v) {
+  const n = round2(v);
+  return n < 0 ? '− ' + money(Math.abs(n)) : money(n);
+}
+
 function csvCell(v) {
   const s = String(v == null ? '' : v);
   return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
@@ -17,7 +28,9 @@ function reportCsv(mk) {
   rows.push(['Serviços faturados', r.services]);
   rows.push(['Peças vendidas (valor)', r.partsRevenue]);
   rows.push(['Custo das peças', r.partsCost]);
-  rows.push(['Margem sobre produção', r.margin]);
+  rows.push(['Margem bruta (produzido − custo das peças)', r.margin]);
+  rows.push(['Despesas do mês', reportExpenses(mk)]);
+  rows.push(['Lucro do mês (recebido − despesas)', round2(r.received - reportExpenses(mk))]);
   rows.push(['Minutos cobrados', r.minutes]);
   rows.push(['Comprovantes', r.invoiceCount]);
   rows.push(['Chamados abertos em ' + monthShort(mk), r.callsOpened]);
@@ -47,6 +60,14 @@ function reportCsv(mk) {
         lineAmount(movePrice(m), m.qty),
         lineAmount(m.costPrice != null ? m.costPrice : (get.item(m.itemId) || {}).costPrice, m.qty),
         inv ? inv.number : (call ? 'chamado ' + call.number : 'sem comprovante')]);
+    });
+  rows.push([]);
+  rows.push(['Despesas', 'Data', 'Categoria', 'Descrição', 'Valor']);
+  (Array.isArray(DB.settings.expenses) ? DB.settings.expenses : [])
+    .filter(e => String(e.date || '').slice(0, 7) === mk)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .forEach(e => {
+      rows.push(['Despesa', fmtDate(e.date), e.cat || '', e.name || '', num(e.amount)]);
     });
   rows.push([]);
   rows.push(['Comprovantes', 'Número', 'Cliente', 'Total', 'Recebido', 'Saldo', 'Vencimento', 'Situação']);
@@ -132,6 +153,9 @@ function reportsView() {
      </div>`;
   const prevMk = prevMonth(mk);
   const pr = reportFor(prevMk);
+  /* Mesmo nome e mesmo cálculo do cartão de Despesas: um lucro só. */
+  const expenses = reportExpenses(mk);
+  const netProfit = round2(r.received - expenses);
   /* Variação percentual só faz sentido quando o mês anterior teve valor. */
   const variation = (now, before) => {
     if (before <= 0.005) return '';
@@ -166,8 +190,10 @@ function reportsView() {
       <div class="kv"><span>Serviços faturados</span><strong>${money(r.services)}</strong></div>
       <div class="kv"><span>Peças vendidas</span><strong>${money(r.partsRevenue)}</strong></div>
       <div class="kv"><span>Custo das peças</span><strong>− ${money(r.partsCost)}</strong></div>
-      <div class="kv"><span>Margem sobre o produzido</span><strong>${money(r.margin)}</strong></div>
-      <p class="hint">Produzido inclui ${money(r.unbilled)} ainda sem comprovante. A margem desconta só o custo das peças; horas não têm custo cadastrado.</p>
+      <div class="kv"><span>Margem bruta (produzido − custo das peças)</span><strong>${money(r.margin)}</strong></div>
+      <div class="kv"><span>Despesas do mês</span><strong>− ${money(expenses)}</strong></div>
+      <div class="kv"><span>Lucro do mês (recebido − despesas)</span><strong>${reportSigned(netProfit)}</strong></div>
+      <p class="hint">Produzido inclui ${money(r.unbilled)} ainda sem comprovante. A margem bruta desconta só o custo das peças; o lucro desconta as despesas de caixa do mês (combustível, ferramentas, internet…).</p>
     </div>
     <div class="card">
       <div class="section-title"><h2>Chamados</h2><span class="badge">${r.callsOpen} em andamento</span></div>
@@ -198,6 +224,6 @@ function reportsView() {
       <button class="btn btn-primary" data-act="export-csv">${ico('arrowUp')} Exportar CSV de ${monthShort(mk)}</button>
       <button class="btn btn-ghost" data-act="copy-report">${ico('copyText')} Copiar resumo em texto</button>
     </div>
-    <p class="hint center">O CSV abre no Excel, Google Planilhas ou LibreOffice e inclui serviços, peças e comprovantes do mês.</p>`;
+    <p class="hint center">O CSV abre no Excel, Google Planilhas ou LibreOffice e inclui serviços, peças, despesas e comprovantes do mês.</p>`;
   return shell({ title: 'Relatórios', subtitle: 'Produção, recebimentos e margem', back: true, actions: themeBtn() + confBtn() }, content);
 }
