@@ -109,6 +109,17 @@ function sigCard(inv) {
     </div>`;
 }
 
+/* Comprovante ainda não salvo: a prévia não tem documento para assinar.
+   Este cartão salva o comprovante como pendente e abre a tela de assinatura. */
+function sigCardPendente(c, mk) {
+  return `
+    <div class="card">
+      <div class="section-title"><h2>Assinatura do cliente</h2></div>
+      <p class="hint" style="margin-top:6px">Opcional. Se o cliente estiver presente, ele assina com o dedo na tela e a assinatura entra no PDF. Se não estiver, é só sair: o comprovante segue sem assinatura.</p>
+      <button class="btn btn-soft" style="margin-top:10px;width:100%" data-act="x-sig-save-first" data-id="${esc(c.id)}" data-month="${esc(mk)}">${ico('edit')} Cliente assinou agora</button>
+    </div>`;
+}
+
 /* ---------------------- tela de captura ---------------------- */
 let sigStrokes = [];
 let sigDrawing = false;
@@ -266,6 +277,17 @@ document.addEventListener('click', ev => {
   const id = btn.dataset.id || '';
 
   switch (act) {
+    case 'x-sig-save-first': {
+      const mk = btn.dataset.month || '';
+      const numberEl = document.getElementById('invoiceNumber');
+      const number = numberEl && numberEl.value.trim();
+      if (typeof saveInvoiceChanges !== 'function' || typeof buildInvoice !== 'function') break;
+      const inv = saveInvoiceChanges(draft => buildInvoice(draft, id, mk, { number }));
+      if (!inv) { toast('Não há serviços ou peças neste mês para salvar.'); break; }
+      toast(`Comprovante ${inv.number} salvo como pendente.`);
+      push({ name: 'assSig', id: inv.id });
+      break;
+    }
     case 'x-sig-open':
       push({ name: 'assSig', id: id });
       break;
